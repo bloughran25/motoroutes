@@ -1,0 +1,217 @@
+import { useEffect, useState } from 'react';
+import { ActivityIndicator, Pressable, ScrollView, Switch, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import PlaceSearch from '../components/PlaceSearch';
+import RouteMap from '../components/RouteMap';
+import RouteStatsLine from '../components/RouteStatsLine';
+import { downloadGpx, fmtMiles, fmtTime, openInGoogleMaps } from '../export';
+import { planRoute } from '../routing/brouter';
+import { compass, LoopCandidate, LoopTarget, suggestLoops } from '../routing/loops';
+import { addRoute, uid } from '../storage';
+import { PlannedRoute, SavedRoute, Waypoint } from '../types';
+import { Button, colors, s } from '../ui';
+
+const LOOP_COLORS = ['#e8590c', '#1c7ed6', '#7048e8'];
+type Mode = 'loop' | 'p2p';
+
+function Segmented<T extends string>({ value, options, onChange }: { value: T; options: [T, string][]; onChange: (v: T) => void }) {
+  return (
+    <View style={{ flexDirection: 'row', borderWidth: 1, borderColor: colors.border, borderRadius: 8, overflow: 'hidden' }}>
+      {options.map(([k, label]) => (
+        <Pressable key={k} onPress={() => onChange(k)} style={{ flex: 1, padding: 8, alignItems: 'center', backgroundColor: value === k ? colors.text : '#fff' }}>
+          <Text style={{ color: value === k ? '#fff' : colors.text, fontWeight: '600' }}>{label}</Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
+function SaveBox({ route, defaultName, onSaved }: { route: PlannedRoute; defaultName: string; onSaved: () => void }) {
+  const [name, setName] = useState(defaultName);
+  useEffect(() => setName(defaultName), [defaultName]);
+  return (
+    <View style={{ gap: 8 }}>
+      <View style={s.row}>
+        <Button title="Open in Google Maps" kind="secondary" onPress={() => openInGoogleMaps(route)} style={{ flex: 1 }} />
+        <Button title="GPX" kind="secondary" onPress={() => downloadGpx(route, name || 'route')} />
+      </View>
+      <TextInput style={s.input} placeholder="Name this route" value={name} onChangeText={setName} />
+      <Button
+        title="Save route"
+        onPress={async () => {
+          await addRoute({ ...route, id: uid(), name: name.trim() || `Ride ${new Date().toLocaleDateString()}`, createdAt: new Date().toISOString() });
+          onSaved();
+        }}
+      />
+    </View>
+  );
+}
+
+export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute | null; onSaved: () => void }) {
+  const wide = useWindowDimensions().width > 820;
+  const [mode, setMode] = useState<Mode>('loop');
+  const [busy, setBusy] = useState('');
+  const [err, setErr] = useState('');
+
+  // Loop mode
+  const [start, setStart] = useState<Waypoint | null>(null);
+  const [targetKind, setTargetKind] = useState<LoopTarget['kind']>('minutes');
+  const [targetValue, setTargetValue] = useState('2');
+  const [loops, setLoops] = useState<LoopCandidate[]>([]);
+  const [sel, setSel] = useState(0);
+
+  // Point-to-point mode
+  const [waypoints, setWaypoints] = useState<Waypoint[]>([]);
+  const [roundTrip, setRoundTrip] = useState(false);
+  const [route, setRoute] = useState<PlannedRoute | null>(null);
+
+  // Viewing a saved route
+  const [viewing, setViewing] = useState<SavedRoute | null>(null);
+  useEffect(() => { if (initial) setViewing(initial); }, [initial]);
+
+  const pickStart = (w: Waypoint) => { setStart(w); setLoops([]); setViewing(null); };
+  const changeWaypoints = (w: Waypoint[]) => { setWaypoints(w); setRoute(null); setViewing(null); };
+
+  const findLoops = async () => {
+    if (!start) return;
+    const v = Number(targetValue);
+    if (!(v > 0)) return setErr('Enter how long you want to ride.');
+    setErr(''); setLoops([]);
+    try {
+      const target: LoopTarget = targetKind === 'minutes' ? { kind: 'minutes', value: v * 60 } : { kind: 'miles', value: v };
+      const res = await suggestLoops(start, target, setBusy);
+      if (!res.length) setErr('No loops found from here — try a different start or length.');
+      setLoops(res); setSel(0);
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const doRoute = async () => {
+    setBusy('Routing…'); setErr('');
+    try { setRoute(await planRoute(waypoints, roundTrip)); } catch (e: any) { setErr(e.message); } finally { setBusy(''); }
+  };
+
+  const selected = loops[sel];
+  const startName = start?.label?.split(',')[0] ?? 'Home';
+
+  const loopPanel = (
+    <>
+      <Text style={s.muted}>Pick where you're starting and how long you want to ride. We'll suggest loops on single-lane, low-traffic, scenic roads.</Text>
+      <Text style={{ fontWeight: '700' }}>Start</Text>
+      {start ? (
+        <View style={[s.row, { justifyContent: 'space-between' }]}>
+          <Text numberOfLines={1} style={{ flex: 1 }}>{start.label ?? `${start.lat.toFixed(4)}, ${start.lng.toFixed(4)}`}</Text>
+          <Pressable onPress={() => { setStart(null); setLoops([]); }}><Text style={{ color: colors.muted }}>change</Text></Pressable>
+        </View>
+      ) : (
+        <>
+          <PlaceSearch placeholder="Address or town…" onPick={pickStart} showLocate />
+          <Text style={s.muted}>…or click the map.</Text>
+        </>
+      )}
+
+      <Text style={{ fontWeight: '700' }}>How long?</Text>
+      <View style={s.row}>
+        <TextInput style={[s.input, { width: 80 }]} value={targetValue} onChangeText={setTargetValue} keyboardType="numeric" />
+        <View style={{ flex: 1 }}>
+          <Segmented value={targetKind} options={[['minutes', 'hours'], ['miles', 'miles']]} onChange={(k) => { setTargetKind(k); setTargetValue(k === 'minutes' ? '2' : '60'); }} />
+        </View>
+      </View>
+
+      <Button title={busy ? busy : 'Suggest loops'} onPress={findLoops} disabled={!!busy || !start} />
+      {!!busy && <ActivityIndicator color={colors.accent} />}
+
+      {loops.map((l, i) => (
+        <Pressable key={i} onPress={() => setSel(i)} style={[s.card, { borderColor: i === sel ? LOOP_COLORS[i] : colors.border, borderWidth: i === sel ? 2 : 1 }]}>
+          <View style={s.row}>
+            <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: LOOP_COLORS[i] }} />
+            <Text style={{ fontWeight: '700', flex: 1 }}>Loop {i + 1} · heads {compass(l.bearing)}</Text>
+            <Text style={{ fontWeight: '700' }}>{fmtMiles(l.distanceM)} · ~{fmtTime(l.timeS)}</Text>
+          </View>
+          <RouteStatsLine stats={l.stats} />
+        </Pressable>
+      ))}
+      {selected && <SaveBox route={selected} defaultName={`${startName} ${compass(selected.bearing)} loop (${fmtMiles(selected.distanceM)})`} onSaved={onSaved} />}
+    </>
+  );
+
+  const p2pPanel = (
+    <>
+      <Text style={s.muted}>Click the map or search to add stops in order.</Text>
+      <PlaceSearch placeholder="Add a stop…" onPick={(w) => changeWaypoints([...waypoints, w])} />
+      <View style={{ gap: 6 }}>
+        {waypoints.map((w, i) => (
+          <View key={i} style={[s.row, { justifyContent: 'space-between' }]}>
+            <Text numberOfLines={1} style={{ flex: 1 }}>
+              <Text style={{ fontWeight: '700' }}>{i === 0 ? 'Start' : `Stop ${i}`}: </Text>
+              {w.label ?? `${w.lat.toFixed(4)}, ${w.lng.toFixed(4)}`}
+            </Text>
+            <Pressable onPress={() => changeWaypoints(waypoints.filter((_, j) => j !== i))}>
+              <Text style={{ color: colors.muted, paddingHorizontal: 6 }}>✕</Text>
+            </Pressable>
+          </View>
+        ))}
+      </View>
+      <View style={s.row}>
+        <Switch value={roundTrip} onValueChange={(v) => { setRoundTrip(v); setRoute(null); }} />
+        <Text>Return to start</Text>
+      </View>
+      <View style={s.row}>
+        <Button title={busy || 'Get route'} onPress={doRoute} disabled={!!busy || waypoints.length < 2} style={{ flex: 1 }} />
+        <Button title="Clear" kind="secondary" onPress={() => changeWaypoints([])} />
+      </View>
+      {route && (
+        <View style={s.card}>
+          <Text style={{ fontSize: 16, fontWeight: '700' }}>{fmtMiles(route.distanceM)} · ~{fmtTime(route.timeS)}</Text>
+          <RouteStatsLine stats={route.stats} />
+          <SaveBox route={route} defaultName="" onSaved={onSaved} />
+        </View>
+      )}
+    </>
+  );
+
+  const viewingPanel = viewing && (
+    <View style={s.card}>
+      <Text style={{ fontSize: 16, fontWeight: '700' }}>{viewing.name}</Text>
+      <Text>{fmtMiles(viewing.distanceM)} · ~{fmtTime(viewing.timeS)}</Text>
+      <RouteStatsLine stats={viewing.stats} />
+      <View style={s.row}>
+        <Button title="Open in Google Maps" kind="secondary" onPress={() => openInGoogleMaps(viewing)} style={{ flex: 1 }} />
+        <Button title="GPX" kind="secondary" onPress={() => downloadGpx(viewing, viewing.name)} />
+      </View>
+      <Button title="Close" kind="secondary" onPress={() => setViewing(null)} />
+    </View>
+  );
+
+  const panel = (
+    <ScrollView style={{ flexGrow: 0, width: wide ? 380 : '100%', maxHeight: wide ? undefined : 380 }} contentContainerStyle={{ padding: 14, gap: 12 }}>
+      {viewingPanel || (
+        <>
+          <Segmented value={mode} options={[['loop', 'Day ride (loop)'], ['p2p', 'Point to point']]} onChange={(m) => { setMode(m); setErr(''); }} />
+          {mode === 'loop' ? loopPanel : p2pPanel}
+          {!!err && <Text style={{ color: '#c92a2a' }}>{err}</Text>}
+        </>
+      )}
+    </ScrollView>
+  );
+
+  const mapProps = viewing
+    ? { waypoints: viewing.waypoints.slice(0, 1), coords: viewing.coords }
+    : mode === 'loop'
+      ? {
+          waypoints: start ? [start] : [],
+          routes: loops.map((l, i) => ({ coords: l.coords, color: LOOP_COLORS[i], selected: i === sel })),
+          onPress: (p: Waypoint) => !loops.length && pickStart(p),
+          onRoutePress: setSel,
+        }
+      : { waypoints, coords: route?.coords, onPress: (p: Waypoint) => changeWaypoints([...waypoints, p]) };
+
+  return (
+    <View style={{ flex: 1, flexDirection: wide ? 'row' : 'column' }}>
+      {panel}
+      <RouteMap {...mapProps} />
+    </View>
+  );
+}

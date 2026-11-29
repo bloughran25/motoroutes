@@ -1,0 +1,119 @@
+# MotoRoutes "single-lane scenic" profile for BRouter (standard cost model) (v2)
+# Goals, in order:
+#  1. Never motorway/trunk. Avoid anything with >1 lane per direction, even when
+#     OSM lacks a lanes tag (infer from class + speed + town density).
+#  2. Less traffic: penalize primary roads, built-up areas, signals.
+#  3. Scenic: bonus near forests and water.
+
+---context:global
+assign validForCars        = true
+assign downhillcost        = 0
+assign downhillcutoff      = 0
+assign uphillcost          = 0
+assign uphillcutoff        = 0
+assign turnInstructionMode = 1
+assign pass1coefficient    = 1.0
+
+---context:way
+
+assign caraccess
+       switch motorcar=
+              switch motor_vehicle=
+                     switch vehicle=
+                            switch access=
+                                   switch highway=motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|unclassified|residential|living_street|service 1
+                                   0
+                                   access=yes|permissive|designated|destination
+                            vehicle=yes|designated|destination
+                     motor_vehicle=yes|permissive|designated|destination
+              motorcar=yes|permissive|designated|destination
+
+assign isbadoneway = if reversedirection=yes then ( if oneway= then junction=roundabout else oneway=yes|true|1 ) else oneway=-1
+
+assign isoneway = and oneway=yes|true|1 not junction=roundabout
+
+# Explicitly one lane per direction
+assign issinglelane = or lanes=1 ( and lanes=2 not isoneway )
+
+# Explicitly more than one lane per direction (incl. one carriageway of a divided road)
+assign ismultilane = or lanes=3|4|5|6|7|8 ( and isoneway lanes=2|3|4 )
+
+assign lanesunknown = lanes=
+
+assign isarterial = highway=primary|primary_link|secondary|secondary_link
+
+# 0 = rural ... 6 = dense urban (BRouter pseudo-tag)
+assign townclass =
+  switch estimated_town_class=  0
+  switch estimated_town_class=1 1
+  switch estimated_town_class=2 2
+  switch estimated_town_class=3 3
+  switch estimated_town_class=4 4
+  switch estimated_town_class=5 5
+  6
+
+# Arterial with no lanes tag in a built-up area: assume 2 lanes each way
+# (E Hanover Ave, Rt 10, Rt 46 style). Fast arterials too (>= ~40 mph).
+assign suspectmultilane =
+  and isarterial
+      ( and lanesunknown ( or ( greater townclass 1 ) maxspeed=60|70|80|90|100|110|120|130 ) )
+
+assign isfast = maxspeed=70|80|90|100|110|120|130
+
+assign isunpaved = not or surface= surface=paved|asphalt|concrete
+
+assign basecost =
+  switch highway=motorway|motorway_link|trunk|trunk_link  10000
+  switch highway=primary|primary_link                     3.0
+  switch highway=secondary|secondary_link                 1.4
+  switch highway=tertiary|tertiary_link                   1.0
+  switch highway=unclassified                             1.05
+  switch highway=residential|living_street                2.2
+  switch highway=service                                  6
+  10000
+
+assign lanepenalty =
+  switch issinglelane 0
+  switch ismultilane 8
+  switch suspectmultilane 3
+  0
+
+assign speedpenalty = switch isfast 2 0
+
+# Traffic proxy: built-up areas
+assign townpenalty = multiply townclass 0.25
+
+# Scenic: forest / water nearby lowers cost
+assign forestclass =
+  switch estimated_forest_class=  0
+  switch estimated_forest_class=1 1
+  switch estimated_forest_class=2 2
+  switch estimated_forest_class=3 3
+  switch estimated_forest_class=4 4
+  switch estimated_forest_class=5 5
+  6
+assign riverclass =
+  switch estimated_river_class=  0
+  switch estimated_river_class=1 1
+  switch estimated_river_class=2 2
+  switch estimated_river_class=3 3
+  switch estimated_river_class=4 4
+  switch estimated_river_class=5 5
+  6
+assign scenicfactor = max 0.7 ( sub 1 multiply 0.04 ( add forestclass riverclass ) )
+
+assign costfactor =
+  switch not caraccess 10000
+  switch isbadoneway   10000
+  switch isunpaved     add basecost 15
+  multiply scenicfactor ( add basecost add lanepenalty add speedpenalty townpenalty )
+
+assign turncost    = 30
+assign initialcost = 0
+
+---context:node
+assign initialcost =
+  switch barrier=gate|bollard|lift_gate|block 1000000
+  switch or crossing=traffic_signals highway=traffic_signals 200
+  switch highway=stop 30
+  0
