@@ -1,0 +1,56 @@
+# Builds the web version of the app and publishes it with GitHub Pages on every push to main.
+# The site appears at https://<your-github-username>.github.io/<repo-name>/
+#
+# One-time setup on a fork (can be done from a phone browser):
+#   1. Actions tab → "I understand my workflows, go ahead and enable them"
+#   2. Settings → Pages → Build and deployment → Source: "GitHub Actions"
+#   3. Actions tab → "Deploy web app" → "Run workflow" (or just push a change)
+name: Deploy web app
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - run: npm ci
+      - name: Type-check
+        run: npx tsc --noEmit
+      - name: Build web app
+        run: npx expo export --platform web
+        env:
+          EXPO_BASE_URL: /${{ github.event.repository.name }}
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: mobile/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

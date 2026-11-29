@@ -6,13 +6,30 @@ The person driving this session is probably **not a software developer**. She's 
 
 - **Explain in plain language.** Skip jargon, or define it in a few words the first time ("a *commit* is a saved snapshot of the code").
 - **Do the technical work yourself.** Install tools, run commands, fix errors. Before installing anything on her computer, say what it is and why, in one sentence, and ask.
-- **Show, don't tell.** After a change, get the app running and tell her exactly what to click to see it (http://localhost:8081). A screenshot of the result beats a description.
+- **Show, don't tell.** After a change, tell her exactly where to look to see it: her published app on her phone, or http://localhost:8081 on a computer. A screenshot of the result beats a description.
 - **Small steps.** One feature or fix at a time. Confirm it works before starting the next.
-- **Save her work often.** After each working change, commit with a clear message and push to her GitHub fork. Tell her it's saved.
+- **Save her work often.** After each working change, commit with a clear message and push to her GitHub fork (to `main`, so it publishes). Tell her it's saved.
 - **Ask about what she wants, not how to build it.** "Should the loop avoid gravel roads entirely, or just prefer paved?" is a good question. "Should I use a useReducer?" is not.
 - **Never** delete her saved data, force-push, or rewrite git history without asking first.
 
-## First-time setup (do this for her)
+## Is she on her phone? (likely)
+
+She mostly works from the **Claude app on her iPhone**, which runs you in a cloud environment with her GitHub fork checked out. In that case:
+
+- **She cannot open `localhost`.** Your dev server lives in the cloud machine, not on her phone. Don't tell her to open http://localhost:8081.
+- **Her live app is GitHub Pages:** `https://<her-github-username>.github.io/<repo-name>/`, usually `.../motoroutes/`. Work out the username from `git remote get-url origin`. `.github/workflows/deploy-web.yml` rebuilds and publishes it on **every push to `main`** in about 2 minutes. That's how she sees your changes.
+- **Workflow for each change:**
+  1. Make the change.
+  2. Check it yourself, since she can't easily: run `cd mobile && npm ci && npx tsc --noEmit && npx expo export --platform web`. If you can, also start `npm run web` and take a phone-sized screenshot with Playwright (viewport ~390×844), and share it with her.
+  3. Commit with a plain-English message.
+  4. **Get it onto `main`:** push to `main` directly if you can. If your environment makes you work on a branch, open a pull request and merge it yourself if you're able to. Otherwise, give her the PR link and step-by-step instructions: "Open this link, scroll down, tap the green **Merge pull request** button, then **Confirm merge**."
+  5. Tell her: "In about 2 minutes, reopen MotoRoutes from your home screen (or pull down to refresh) and you'll see …". Be specific about what to look for.
+- **If the deploy fails**, she'll see a red ❌ on the Actions tab. Read the failing run's logs if you can (e.g. `gh run view --log-failed`), or ask her for a screenshot of the error. Then fix it and push again.
+- **First-time setup** (fork, enable Actions, set Pages source to "GitHub Actions", first run): it's in README.md under "One-time setup". If her app link 404s, that setup probably isn't finished. Walk her through it one step at a time, in Safari, using **Request Desktop Website** (aA menu) if GitHub's mobile layout hides Settings.
+- On the published site, routing always uses the public BRouter server (see "Routing"). Be gentle with it.
+- Saved rides live in her phone's browser storage for that site. Changing the storage keys or data shapes in `src/storage.ts` can make her saved rides disappear: migrate old data instead, and warn her before any change that touches saved data.
+
+## First-time setup on a computer (do this for her)
 
 Check what's installed, and install only what's missing:
 
@@ -50,6 +67,8 @@ mobile/                       ← the app (Expo / React Native + TypeScript; run
   src/storage.ts              ← saves routes/rides on the device (AsyncStorage → browser localStorage on web)
   src/export.ts               ← Google Maps link, GPX export, mile/time formatting
   scripts/expo.cjs            ← cross-platform wrapper used by `npm start` / `npm run web`
+  app.config.js               ← reads EXPO_BASE_URL so the web build works under /<repo-name>/ on GitHub Pages
+.github/workflows/deploy-web.yml ← on push to main: type-check, build web, publish to GitHub Pages
 routing-server/               ← optional local BRouter server (needs Java 17+)
   profiles/moto-twisty.brf    ← THE ROUTING PROFILE: what makes a road "good". Source of truth.
   start.sh                    ← downloads BRouter + NJ/NY map data on first run, then starts it (Mac/Linux)
@@ -71,7 +90,8 @@ routing-server/               ← optional local BRouter server (needs Java 17+)
 - **Stale code gotcha:** Metro's file watcher sometimes misses edits on Macs without `watchman`. If the browser doesn't show a change, stop the server and run `npm run web -- --clear`.
 - **Adding packages:** use `npx expo install <pkg>` (it picks versions compatible with the Expo SDK), not plain `npm install <pkg>`.
 - **Expo changes fast:** the project is on Expo SDK 58. Check https://docs.expo.dev/versions/v58.0.0/ rather than relying on memory. Note that `mobile/AGENTS.md` (from the Expo template) recommends Expo Router; this project doesn't use it yet, so don't restructure into `src/app/` unless she asks for multi-screen navigation.
-- **Phones:** the app also runs in the Expo Go app (`npm start`, then scan the QR code). On phones, GPX export and "use my location" aren't implemented yet.
+- **Phone layout matters most.** She uses the app on an iPhone (the published web version). Check new UI at phone width (~390px): `PlanScreen` puts the map on top and the form below when the window is narrower than 820px. Keep tap targets large.
+- **Expo Go:** the app also runs in the Expo Go app (`npm start`, then scan the QR code). On phones, GPX export and "use my location" aren't implemented yet.
 
 ## Known gaps / ideas (good next tasks)
 

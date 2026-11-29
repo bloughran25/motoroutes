@@ -47,7 +47,8 @@ function SaveBox({ route, defaultName, onSaved }: { route: PlannedRoute; default
 }
 
 export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute | null; onSaved: () => void }) {
-  const wide = useWindowDimensions().width > 820;
+  const { width: winW, height: winH } = useWindowDimensions();
+  const wide = winW > 820;
   const [mode, setMode] = useState<Mode>('loop');
   const [busy, setBusy] = useState('');
   const [err, setErr] = useState('');
@@ -186,7 +187,7 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
   );
 
   const panel = (
-    <ScrollView style={{ flexGrow: 0, width: wide ? 380 : '100%', maxHeight: wide ? undefined : 380 }} contentContainerStyle={{ padding: 14, gap: 12 }}>
+    <ScrollView style={wide ? { flexGrow: 0, width: 380 } : { flex: 1 }} contentContainerStyle={{ padding: 14, gap: 12 }}>
       {viewingPanel || (
         <>
           <Segmented value={mode} options={[['loop', 'Day ride (loop)'], ['p2p', 'Point to point']]} onChange={(m) => { setMode(m); setErr(''); }} />
@@ -209,9 +210,12 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
       : { waypoints, coords: route?.coords, onPress: (p: Waypoint) => changeWaypoints([...waypoints, p]) };
 
   return (
+    // Wide screens: form on the left, map on the right.
+    // Phones: map on top (~40% of the screen), form and results scroll underneath.
     <View style={{ flex: 1, flexDirection: wide ? 'row' : 'column' }}>
-      {panel}
-      <RouteMap {...mapProps} />
+      {wide && panel}
+      <RouteMap {...mapProps} style={wide ? undefined : { flex: 0, height: Math.round(winH * 0.4), minHeight: 220 }} />
+      {!wide && panel}
     </View>
   );
 }

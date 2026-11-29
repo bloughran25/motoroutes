@@ -39,6 +39,10 @@ let serverPromise: Promise<string> | null = null;
 function getServer(): Promise<string> {
   serverPromise ??= (async () => {
     if (process.env.EXPO_PUBLIC_BROUTER_URL) return process.env.EXPO_PUBLIC_BROUTER_URL;
+    // Hosted over https (e.g. GitHub Pages): browsers block calls to a plain-http local
+    // server, so go straight to the public one.
+    const loc = (globalThis as any).location;
+    if (Platform.OS === 'web' && loc?.protocol === 'https:') return PUBLIC_BROUTER;
     const local = localBrouter();
     return (await isUp(local)) ? local : PUBLIC_BROUTER;
   })();

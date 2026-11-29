@@ -1,7 +1,7 @@
 {
   "expo": {
-    "name": "mobile",
-    "slug": "mobile",
+    "name": "MotoRoutes",
+    "slug": "motoroutes",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -19,7 +19,12 @@
       "predictiveBackGestureEnabled": false
     },
     "web": {
-      "favicon": "./assets/favicon.png"
+      "favicon": "./assets/favicon.png",
+      "name": "MotoRoutes",
+      "shortName": "MotoRoutes",
+      "themeColor": "#e8590c",
+      "backgroundColor": "#ffffff",
+      "display": "standalone"
     }
   }
 }
