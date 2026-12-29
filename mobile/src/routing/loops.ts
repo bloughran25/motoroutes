@@ -2,7 +2,7 @@ import { LatLng, PlannedRoute, Waypoint } from '../types';
 import { cellKey, cellSet, destination, haversine, jaccard, resample } from './geo';
 import { planRoute } from './brouter';
 
-export type LoopTarget = { kind: 'miles'; value: number } | { kind: 'minutes'; value: number };
+export type LoopTarget = { kind: 'miles'; min: number; max: number } | { kind: 'minutes'; value: number };
 
 export type LoopCandidate = PlannedRoute & { bearing: number; score: number };
 
@@ -17,17 +17,26 @@ const ASSUMED_MPH = 30;
 const LOOP_TIMEOUT_MS = 5000; // candidates are disposable; drop slow/unroutable ones // back-road average, only for the first radius guess
 
 function targetMeters(t: LoopTarget) {
-  const miles = t.kind === 'miles' ? t.value : (t.value / 60) * ASSUMED_MPH;
+  const miles = t.kind === 'miles' ? (t.min + t.max) / 2 : (t.value / 60) * ASSUMED_MPH;
   return miles * 1609.34;
 }
 
 function lengthError(r: PlannedRoute, t: LoopTarget) {
-  return t.kind === 'miles' ? r.distanceM / (t.value * 1609.34) : r.timeS / (t.value * 60);
+  return t.kind === 'miles' ? r.distanceM / targetMeters(t) : r.timeS / (t.value * 60);
+}
+
+const milesInRange = (r: PlannedRoute, t: { min: number; max: number }) =>
+  r.distanceM >= t.min * 1609.34 && r.distanceM <= t.max * 1609.34;
+
+/** Close enough that resizing the loop isn't worth another request. */
+function lengthIsFine(r: PlannedRoute, t: LoopTarget) {
+  return t.kind === 'miles' ? milesInRange(r, t) : Math.abs(lengthError(r, t) - 1) <= 0.15;
 }
 
 function score(r: PlannedRoute, t: LoopTarget) {
   const s = r.stats!;
-  const lenOff = Math.abs(lengthError(r, t) - 1);
+  // Anywhere inside a mile range is equally good.
+  const lenOff = t.kind === 'miles' && milesInRange(r, t) ? 0 : Math.abs(lengthError(r, t) - 1);
   return (
     1.0 * s.backRoadShare +
     1.0 * (1.6 - Math.min(s.avgCost, 2.6)) - // pleasantness from the routing profile
@@ -41,7 +50,8 @@ function score(r: PlannedRoute, t: LoopTarget) {
 /** Why a suggestion isn't what the rider asked for, or null if it's a true loop of about the right length. */
 export function loopProblem(r: PlannedRoute, t: LoopTarget): 'backtracks' | 'length' | null {
   if (r.stats!.overlap > MAX_OVERLAP) return 'backtracks';
-  return Math.abs(lengthError(r, t) - 1) > 0.35 ? 'length' : null;
+  const ok = t.kind === 'miles' ? milesInRange(r, t) : Math.abs(lengthError(r, t) - 1) <= 0.35;
+  return ok ? null : 'length';
 }
 
 function loopWaypoints(start: Waypoint, r: number, { b, spread }: Shape): Waypoint[] {
@@ -77,13 +87,13 @@ async function buildCandidates(
     4,
   );
 
-  // Rescale radius for candidates that missed the target length by >15%.
+  // Rescale radius for candidates that missed the target length.
   onProgress?.('Tuning loop lengths…');
   const tuned = await pool(
     first.map((c) => async () => {
       if (!c) return null;
       const err = lengthError(c.route, target);
-      if (Math.abs(err - 1) <= 0.15) return c;
+      if (lengthIsFine(c.route, target)) return c;
       const r = c.r / Math.min(2, Math.max(0.5, err));
       try {
         const route = await planRoute(loopWaypoints(start, r, c.sh), true, LOOP_TIMEOUT_MS);

@@ -60,7 +60,9 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
   const [focus, setFocus] = useState<Waypoint | undefined>();
   const [accuracyM, setAccuracyM] = useState<number | undefined>();
   const [targetKind, setTargetKind] = useState<LoopTarget['kind']>('minutes');
-  const [targetValue, setTargetValue] = useState('2');
+  const [hours, setHours] = useState('2');
+  const [minMiles, setMinMiles] = useState('50');
+  const [maxMiles, setMaxMiles] = useState('70');
   const [loops, setLoops] = useState<LoopCandidate[]>([]);
   const [sel, setSel] = useState(0);
   const [notice, setNotice] = useState('');
@@ -80,11 +82,17 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
 
   const findLoops = async () => {
     if (!start) return;
-    const v = Number(targetValue);
-    if (!(v > 0)) return setErr('Enter how long you want to ride.');
+    let target: LoopTarget;
+    if (targetKind === 'minutes') {
+      if (!(Number(hours) > 0)) return setErr('Enter how long you want to ride.');
+      target = { kind: 'minutes', value: Number(hours) * 60 };
+    } else {
+      const a = Number(minMiles), b = Number(maxMiles);
+      if (!(a > 0 && b > 0)) return setErr('Enter the fewest and most miles you want to ride.');
+      target = { kind: 'miles', min: Math.min(a, b), max: Math.max(a, b) };
+    }
     setErr(''); setLoops([]);
     try {
-      const target: LoopTarget = targetKind === 'minutes' ? { kind: 'minutes', value: v * 60 } : { kind: 'miles', value: v };
       const res = await suggestLoops(start, target, setBusy);
       if (!res.length) setErr('No loops found from here — try a different start or length.');
       const problem = res.length ? loopProblem(res[0], target) : null;
@@ -92,7 +100,7 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
         problem === 'backtracks'
           ? "We couldn't find a true loop of about that length from here, so this ride comes back partly on the same roads. Where roads are few, a longer ride often works better."
           : problem === 'length'
-            ? `We couldn't find a true loop of about that length from here. The closest one takes about ${fmtTime(res[0].timeS)}.`
+            ? `We couldn't find a true loop of about that length from here. The closest one is ${fmtMiles(res[0].distanceM)}, about ${fmtTime(res[0].timeS)}.`
             : '');
       setLoops(res); setSel(0);
     } catch (e: any) {
@@ -136,9 +144,17 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
 
       <Text style={{ fontWeight: '700' }}>How long?</Text>
       <View style={s.row}>
-        <TextInput style={[s.input, { width: 80 }]} value={targetValue} onChangeText={setTargetValue} keyboardType="numeric" />
+        {targetKind === 'minutes' ? (
+          <TextInput style={[s.input, { width: 80 }]} value={hours} onChangeText={setHours} keyboardType="numeric" accessibilityLabel="Hours" />
+        ) : (
+          <>
+            <TextInput style={[s.input, { width: 56 }]} value={minMiles} onChangeText={setMinMiles} keyboardType="numeric" accessibilityLabel="Fewest miles" />
+            <Text>to</Text>
+            <TextInput style={[s.input, { width: 56 }]} value={maxMiles} onChangeText={setMaxMiles} keyboardType="numeric" accessibilityLabel="Most miles" />
+          </>
+        )}
         <View style={{ flex: 1 }}>
-          <Segmented value={targetKind} options={[['minutes', 'hours'], ['miles', 'miles']]} onChange={(k) => { setTargetKind(k); setTargetValue(k === 'minutes' ? '2' : '60'); }} />
+          <Segmented value={targetKind} options={[['minutes', 'hours'], ['miles', 'miles']]} onChange={setTargetKind} />
         </View>
       </View>
 
