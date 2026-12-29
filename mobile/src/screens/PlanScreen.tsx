@@ -5,11 +5,12 @@ import RouteMap from '../components/RouteMap';
 import RouteStatsLine from '../components/RouteStatsLine';
 import { downloadGpx, fmtMiles, fmtTime, openInGoogleMaps } from '../export';
 import { planRoute } from '../routing/brouter';
-import { compass, LoopCandidate, LoopTarget, suggestLoops } from '../routing/loops';
+import { compass, LoopCandidate, LoopTarget, loopProblem, suggestLoops } from '../routing/loops';
 import { addRoute, uid } from '../storage';
 import { PlannedRoute, SavedRoute, Waypoint } from '../types';
 import { Button, colors, s } from '../ui';
 
+const ROUGH_LOCATION_M = 150; // GPS is usually within 50 m; more than this can be the wrong road
 const LOOP_COLORS = ['#e8590c', '#1c7ed6', '#7048e8'];
 type Mode = 'loop' | 'p2p';
 
@@ -55,10 +56,14 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
 
   // Loop mode
   const [start, setStart] = useState<Waypoint | null>(null);
+  // Where to centre the map after a search or GPS fix (not after a map tap).
+  const [focus, setFocus] = useState<Waypoint | undefined>();
+  const [accuracyM, setAccuracyM] = useState<number | undefined>();
   const [targetKind, setTargetKind] = useState<LoopTarget['kind']>('minutes');
   const [targetValue, setTargetValue] = useState('2');
   const [loops, setLoops] = useState<LoopCandidate[]>([]);
   const [sel, setSel] = useState(0);
+  const [notice, setNotice] = useState('');
 
   // Point-to-point mode
   const [waypoints, setWaypoints] = useState<Waypoint[]>([]);
@@ -69,7 +74,8 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
   const [viewing, setViewing] = useState<SavedRoute | null>(null);
   useEffect(() => { if (initial) setViewing(initial); }, [initial]);
 
-  const pickStart = (w: Waypoint) => { setStart(w); setLoops([]); setViewing(null); };
+  const pickStart = (w: Waypoint) => { setStart(w); setLoops([]); setViewing(null); setAccuracyM(undefined); };
+  const findStart = (w: Waypoint, accuracy?: number) => { pickStart(w); setFocus(w); setAccuracyM(accuracy); };
   const changeWaypoints = (w: Waypoint[]) => { setWaypoints(w); setRoute(null); setViewing(null); };
 
   const findLoops = async () => {
@@ -81,6 +87,13 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
       const target: LoopTarget = targetKind === 'minutes' ? { kind: 'minutes', value: v * 60 } : { kind: 'miles', value: v };
       const res = await suggestLoops(start, target, setBusy);
       if (!res.length) setErr('No loops found from here — try a different start or length.');
+      const problem = res.length ? loopProblem(res[0], target) : null;
+      setNotice(
+        problem === 'backtracks'
+          ? "We couldn't find a true loop of about that length from here, so this ride comes back partly on the same roads. Where roads are few, a longer ride often works better."
+          : problem === 'length'
+            ? `We couldn't find a true loop of about that length from here. The closest one takes about ${fmtTime(res[0].timeS)}.`
+            : '');
       setLoops(res); setSel(0);
     } catch (e: any) {
       setErr(e.message);
@@ -102,13 +115,21 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
       <Text style={s.muted}>Pick where you're starting and how long you want to ride. We'll suggest loops on single-lane, low-traffic, scenic roads.</Text>
       <Text style={{ fontWeight: '700' }}>Start</Text>
       {start ? (
-        <View style={[s.row, { justifyContent: 'space-between' }]}>
-          <Text numberOfLines={1} style={{ flex: 1 }}>{start.label ?? `${start.lat.toFixed(4)}, ${start.lng.toFixed(4)}`}</Text>
-          <Pressable onPress={() => { setStart(null); setLoops([]); }}><Text style={{ color: colors.muted }}>change</Text></Pressable>
-        </View>
+        <>
+          <View style={[s.row, { justifyContent: 'space-between' }]}>
+            <Text numberOfLines={1} style={{ flex: 1 }}>{start.label ?? `${start.lat.toFixed(4)}, ${start.lng.toFixed(4)}`}</Text>
+            <Pressable onPress={() => { setStart(null); setLoops([]); }}><Text style={{ color: colors.muted }}>change</Text></Pressable>
+          </View>
+          {accuracyM !== undefined && accuracyM > ROUGH_LOCATION_M && (
+            <Text style={{ color: '#c92a2a' }}>
+              Your phone only gave a rough location (within about {fmtMiles(accuracyM)}). Tap the map where you really are.
+            </Text>
+          )}
+          {!loops.length && <Text style={s.muted}>Green dot in the wrong place? Tap the right spot on the map.</Text>}
+        </>
       ) : (
         <>
-          <PlaceSearch placeholder="Address or town…" onPick={pickStart} showLocate />
+          <PlaceSearch placeholder="Address or town…" onPick={findStart} showLocate />
           <Text style={s.muted}>…or click the map.</Text>
         </>
       )}
@@ -124,6 +145,7 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
       <Button title={busy ? busy : 'Suggest loops'} onPress={findLoops} disabled={!!busy || !start} />
       {!!busy && <ActivityIndicator color={colors.accent} />}
 
+      {!!notice && loops.length > 0 && <Text style={{ color: '#c92a2a' }}>{notice}</Text>}
       {loops.map((l, i) => (
         <Pressable key={i} onPress={() => setSel(i)} style={[s.card, { borderColor: i === sel ? LOOP_COLORS[i] : colors.border, borderWidth: i === sel ? 2 : 1 }]}>
           <View style={s.row}>
@@ -203,6 +225,7 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
     : mode === 'loop'
       ? {
           waypoints: start ? [start] : [],
+          focus,
           routes: loops.map((l, i) => ({ coords: l.coords, color: LOOP_COLORS[i], selected: i === sel })),
           onPress: (p: Waypoint) => !loops.length && pickStart(p),
           onRoutePress: setSel,

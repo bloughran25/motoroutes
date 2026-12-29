@@ -7,11 +7,12 @@ export type LoopTarget = { kind: 'miles'; value: number } | { kind: 'minutes'; v
 export type LoopCandidate = PlannedRoute & { bearing: number; score: number };
 
 const BEARINGS = [0, 45, 90, 135, 180, 225, 270, 315];
-const SPREAD = 60; // degrees either side of the loop's main bearing
-// Perimeter of start→A→B→start with A,B at radius r, ±SPREAD: 2r + 2r·sin(SPREAD) ≈ 3.15r.
+// Overlap counts only the return pass, so 0.1 means about 20% of the ride is on a road used twice.
+const MAX_OVERLAP = 0.1;
 // Roads wind ~1.35x vs straight lines.
 const ROAD_FACTOR = 1.35;
-const PERIMETER_PER_R = 2 + 2 * Math.sin((SPREAD * Math.PI) / 180);
+// Perimeter of start→A→B→start with A,B at radius r, ±spread degrees: 2r + 2r·sin(spread).
+const perimeterPerR = (spread: number) => 2 + 2 * Math.sin((spread * Math.PI) / 180);
 const ASSUMED_MPH = 30;
 const LOOP_TIMEOUT_MS = 5000; // candidates are disposable; drop slow/unroutable ones // back-road average, only for the first radius guess
 
@@ -32,13 +33,19 @@ function score(r: PlannedRoute, t: LoopTarget) {
     1.0 * (1.6 - Math.min(s.avgCost, 2.6)) - // pleasantness from the routing profile
     1.5 * s.bigRoadShare +
     0.4 * Math.min(s.curvinessDegPerMi / 400, 1) -
-    1.5 * s.overlap -
+    3 * s.overlap -
     1.2 * Math.max(0, lenOff - 0.1)
   );
 }
 
-function loopWaypoints(start: Waypoint, r: number, b: number): Waypoint[] {
-  return [start, destination(start, r, b - SPREAD), destination(start, r, b + SPREAD)];
+/** Why a suggestion isn't what the rider asked for, or null if it's a true loop of about the right length. */
+export function loopProblem(r: PlannedRoute, t: LoopTarget): 'backtracks' | 'length' | null {
+  if (r.stats!.overlap > MAX_OVERLAP) return 'backtracks';
+  return Math.abs(lengthError(r, t) - 1) > 0.35 ? 'length' : null;
+}
+
+function loopWaypoints(start: Waypoint, r: number, { b, spread }: Shape): Waypoint[] {
+  return [start, destination(start, r, b - spread), destination(start, r, b + spread)];
 }
 
 /** Run async tasks with limited concurrency (be polite to the public BRouter server). */
@@ -56,21 +63,21 @@ async function pool<T>(tasks: (() => Promise<T>)[], n: number): Promise<(T | nul
   return out;
 }
 
-export async function suggestLoops(
-  start: Waypoint,
-  target: LoopTarget,
-  onProgress?: (msg: string) => void,
-  count = 3,
-): Promise<LoopCandidate[]> {
-  const r0 = targetMeters(target) / (PERIMETER_PER_R * ROAD_FACTOR);
+type Shape = { b: number; spread: number };
 
-  onProgress?.('Exploring 8 directions…');
+/** Route a batch of loop shapes, resize them toward the target length and trim dead-end spurs. */
+async function buildCandidates(
+  start: Waypoint, target: LoopTarget, shapes: Shape[], onProgress?: (msg: string) => void,
+): Promise<LoopCandidate[]> {
   const first = await pool(
-    BEARINGS.map((b) => async () => ({ b, r: r0, route: await planRoute(loopWaypoints(start, r0, b), true, LOOP_TIMEOUT_MS) })),
+    shapes.map((sh) => async () => {
+      const r = targetMeters(target) / (perimeterPerR(sh.spread) * ROAD_FACTOR);
+      return { sh, r, route: await planRoute(loopWaypoints(start, r, sh), true, LOOP_TIMEOUT_MS) };
+    }),
     4,
   );
 
-  // Second pass: rescale radius for candidates that missed the target length by >15%.
+  // Rescale radius for candidates that missed the target length by >15%.
   onProgress?.('Tuning loop lengths…');
   const tuned = await pool(
     first.map((c) => async () => {
@@ -78,18 +85,22 @@ export async function suggestLoops(
       const err = lengthError(c.route, target);
       if (Math.abs(err - 1) <= 0.15) return c;
       const r = c.r / Math.min(2, Math.max(0.5, err));
-      const route = await planRoute(loopWaypoints(start, r, c.b), true, LOOP_TIMEOUT_MS);
-      return Math.abs(lengthError(route, target) - 1) < Math.abs(err - 1) ? { b: c.b, r, route } : c;
+      try {
+        const route = await planRoute(loopWaypoints(start, r, c.sh), true, LOOP_TIMEOUT_MS);
+        return Math.abs(lengthError(route, target) - 1) < Math.abs(err - 1) ? { sh: c.sh, r, route } : c;
+      } catch {
+        return c; // resized turn points unroutable (e.g. in a lake): keep the original
+      }
     }),
     4,
   );
 
-  let ranked = tuned
+  const ranked = tuned
     .filter((c): c is NonNullable<typeof c> => !!c)
-    .map((c) => ({ ...c.route, bearing: c.b, score: score(c.route, target) }))
+    .map((c) => ({ ...c.route, bearing: c.sh.b, score: score(c.route, target) }))
     .sort((a, b) => b.score - a.score);
 
-  // Third pass: remove dead-end spurs (turn point landed at the end of a road) on the best few.
+  // Remove dead-end spurs (turn point landed at the end of a road) on the best few.
   onProgress?.('Smoothing loops…');
   const fixed = await pool(
     ranked.slice(0, 5).map((c) => async () => {
@@ -101,18 +112,45 @@ export async function suggestLoops(
     }),
     4,
   );
-  ranked = [...fixed.map((c, i) => c ?? ranked[i]), ...ranked.slice(5)].sort((a, b) => b.score - a.score);
+  return [...fixed.map((c, i) => c ?? ranked[i]), ...ranked.slice(5)];
+}
 
-  // Pick top-N that are meaningfully different from each other.
+/** Best-first, skipping loops that mostly use the same roads as one already picked. */
+function pickDistinct(cands: LoopCandidate[], count: number): LoopCandidate[] {
   const picked: { c: LoopCandidate; cells: Set<string> }[] = [];
-  // Prefer real loops: drop heavy out-and-backs unless there's nothing else.
-  const loopy = ranked.filter((c) => c.stats!.overlap <= 0.25);
-  for (const c of loopy.length ? loopy : ranked) {
+  for (const c of [...cands].sort((a, b) => b.score - a.score)) {
+    if (picked.length === count) break;
     const cells = cellSet(c.coords);
     if (picked.every((p) => jaccard(p.cells, cells) < 0.35)) picked.push({ c, cells });
-    if (picked.length === count) break;
   }
   return picked.map((p) => p.c);
+}
+
+export async function suggestLoops(
+  start: Waypoint,
+  target: LoopTarget,
+  onProgress?: (msg: string) => void,
+  count = 3,
+): Promise<LoopCandidate[]> {
+  const isRealLoop = (c: LoopCandidate) => loopProblem(c, target) === null;
+
+  onProgress?.('Exploring 8 directions…');
+  let all = await buildCandidates(start, target, BEARINGS.map((b) => ({ b, spread: 60 })), onProgress);
+  let picked = pickDistinct(all.filter(isRealLoop), count);
+
+  // Lakes and dead-end roads can spoil most directions. Only then, spend more requests on
+  // the in-between directions with a narrower loop shape.
+  if (picked.length < count) {
+    onProgress?.('Looking for better loops…');
+    all = all.concat(await buildCandidates(start, target, BEARINGS.map((b) => ({ b: b + 22.5, spread: 40 })), onProgress));
+    picked = pickDistinct(all.filter(isRealLoop), count);
+  }
+  if (picked.length) return picked;
+
+  // Nothing fits. Prefer a true loop of the wrong length, then a ride that doubles back.
+  // Offer just one; the screen explains what's wrong with it (see loopProblem).
+  const wrongLength = all.filter((c) => loopProblem(c, target) === 'length');
+  return pickDistinct(wrongLength.length ? wrongLength : all, 1);
 }
 
 /**

@@ -5,7 +5,7 @@ import { Waypoint } from '../types';
 import { Button, s } from '../ui';
 
 export default function PlaceSearch({ placeholder, onPick, showLocate }: {
-  placeholder: string; onPick: (w: Waypoint) => void; showLocate?: boolean;
+  placeholder: string; onPick: (w: Waypoint, accuracyM?: number) => void; showLocate?: boolean;
 }) {
   const [q, setQ] = useState('');
   const [results, setResults] = useState<Waypoint[]>([]);
@@ -28,8 +28,12 @@ export default function PlaceSearch({ placeholder, onPick, showLocate }: {
     if (!geo) return setMsg('Location not available.');
     setMsg('Locating…');
     geo.getCurrentPosition(
-      (p: any) => { setMsg(''); onPick({ lat: p.coords.latitude, lng: p.coords.longitude, label: 'My location' }); },
-      () => setMsg('Could not get your location.'),
+      (p: any) => { setMsg(''); onPick({ lat: p.coords.latitude, lng: p.coords.longitude, label: 'My location' }, p.coords.accuracy); },
+      (e: any) => setMsg(e?.code === 1
+        ? 'Location is turned off for this app. Allow it in your phone settings, or type your town above.'
+        : 'Could not get your location. Try again, or type your town above.'),
+      // Ask for GPS and a fresh reading: the default can be a rough guess that is miles off.
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 },
     );
   };
 

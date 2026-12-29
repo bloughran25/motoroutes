@@ -7,7 +7,7 @@ import { MapRoute, RouteMapProps } from './RouteMap.types';
 // Web uses RouteMap.web.tsx (Leaflet).
 const toRN = (p: LatLng) => ({ latitude: p.lat, longitude: p.lng });
 
-export default function RouteMap({ waypoints = [], coords, routes = [], onPress, onRoutePress, style }: RouteMapProps) {
+export default function RouteMap({ waypoints = [], coords, routes = [], focus, onPress, onRoutePress, style }: RouteMapProps) {
   const ref = useRef<MapView>(null);
   const all: MapRoute[] = coords ? [{ coords, color: '#e8590c', selected: true }] : routes;
   const order = all.map((r, i) => ({ r, i })).sort((a, b) => Number(!!a.r.selected) - Number(!!b.r.selected));
@@ -25,6 +25,10 @@ export default function RouteMap({ waypoints = [], coords, routes = [], onPress,
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sig]);
+
+  useEffect(() => {
+    if (focus) ref.current?.animateToRegion({ ...toRN(focus), latitudeDelta: 0.02, longitudeDelta: 0.02 });
+  }, [focus]);
 
   return (
     <MapView

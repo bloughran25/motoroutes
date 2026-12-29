@@ -20,7 +20,13 @@ function FitBounds({ coords }: { coords: LatLng[] }) {
   return null;
 }
 
-export default function RouteMap({ waypoints = [], coords, routes = [], onPress, onRoutePress, style }: RouteMapProps) {
+function Focus({ at }: { at?: LatLng }) {
+  const map = useMap();
+  useEffect(() => { if (at) map.setView([at.lat, at.lng], 15); }, [at, map]);
+  return null;
+}
+
+export default function RouteMap({ waypoints = [], coords, routes = [], focus, onPress, onRoutePress, style }: RouteMapProps) {
   const all: MapRoute[] = coords ? [{ coords, color: '#e8590c', selected: true }] : routes;
   // Draw unselected first so the selected route sits on top.
   const order = all.map((r, i) => ({ r, i })).sort((a, b) => Number(!!a.r.selected) - Number(!!b.r.selected));
@@ -31,6 +37,7 @@ export default function RouteMap({ waypoints = [], coords, routes = [], onPress,
       <MapContainer center={[40.89, -74.48]} zoom={11} style={{ height: '100%', width: '100%' }}>
         <TileLayer attribution="&copy; OpenStreetMap contributors" url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
         <ClickHandler onPress={onPress} />
+        <Focus at={focus} />
         <FitBounds coords={fit} />
         {order.map(({ r, i }) => (
           <Polyline

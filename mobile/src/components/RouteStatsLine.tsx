@@ -10,7 +10,7 @@ export default function RouteStatsLine({ stats }: { stats?: RouteStats }) {
     <Text style={s.muted}>
       {Math.round(stats.backRoadShare * 100)}% back roads · {curvyLabel(stats.curvinessDegPerMi)}
       {stats.bigRoadShare > 0.03 ? ` · ${Math.round(stats.bigRoadShare * 100)}% busy roads` : ''}
-      {stats.overlap > 0.15 ? ' · some backtracking' : ''}
+      {stats.overlap > 0.05 ? ` · ${Math.min(100, Math.round(stats.overlap * 200))}% on roads used twice` : ''}
     </Text>
   );
 }
