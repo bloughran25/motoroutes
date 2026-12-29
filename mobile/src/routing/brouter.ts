@@ -1,6 +1,6 @@
 import Constants from 'expo-constants';
 import { Platform } from 'react-native';
-import { LatLng, PlannedRoute, RouteStats, Waypoint } from '../types';
+import { LatLng, PlannedRoute, RideShape, RouteStats, Waypoint } from '../types';
 import { curviness, overlap } from './geo';
 import { planLocal } from './local';
 import { MOTO_PROFILE } from './profile';
@@ -128,9 +128,9 @@ function roadMix(messages: string[][]): Pick<RouteStats, 'backRoadShare' | 'bigR
   return { backRoadShare: total ? back / total : 0, bigRoadShare: total ? big / total : 0 };
 }
 
-export async function planRoute(waypoints: Waypoint[], roundTrip: boolean, timeout: Timeout = 20000): Promise<PlannedRoute> {
+export async function planRoute(waypoints: Waypoint[], roundTrip: boolean, timeout: Timeout = 20000, shape: RideShape = 'loop'): Promise<PlannedRoute> {
   if (waypoints.length < 2) throw new Error('Add at least a start and one more point.');
-  const local = await planLocal(waypoints, roundTrip);
+  const local = await planLocal(waypoints, roundTrip, shape);
   if (local) return local;
 
   // Outside the area we have road data for: ask a routing server.

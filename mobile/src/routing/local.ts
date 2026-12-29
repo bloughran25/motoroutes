@@ -1,5 +1,5 @@
 import { Platform } from 'react-native';
-import { LatLng, PlannedRoute, Waypoint } from '../types';
+import { LatLng, PlannedRoute, RideShape, Waypoint } from '../types';
 import { curviness, haversine, overlap } from './geo';
 
 // On-device routing. The app downloads small tiles of road data published with the website
@@ -13,6 +13,7 @@ const TILE_VERSION = 3; // must match pack.py; also stops browsers mixing old ro
 const TURN_COST = 30; // metres-equivalent for a 90° turn, same as the profile
 const MIN_COST = 0.7; // cheapest possible road, keeps the A* estimate honest
 const REUSE_PENALTY = 6; // round trips: how much worse a road gets once it's been ridden
+const OUTBACK_REUSE_PENALTY = 2.5; // out and back: come back another way only if it's a small detour
 const FAST = 8, MULTI = 16, UNKNOWN_LIMIT = 32, MAIN = 64; // edge flags, see road-data/pack.py
 const HIGHWAY = 3; // kind we never ride, only used to predict Google Maps
 // The ride should be at least 90% on roads of 40 mph or less with one lane each way.
@@ -25,6 +26,8 @@ export const MAX_HIGHWAY_M = 161;
 // where they gain a climbing lane), at a cost so quieter roads still win. Freeways stay banned. The data has no route numbers, hence an area.
 const MAIN_OK_AREA = { south: 43.4, north: 44.1, west: -74.95, east: -73.9 };
 const MAIN_OK = 128; // flag we add ourselves to those roads, in place of MAIN
+const UNPAVED = 256; // another flag we add: the profile adds 15 to the cost of unpaved roads
+const UNPAVED_COST = 15;
 const MAIN_OK_PENALTY = 1.5; // on top of the penalty for being faster than 40 mph
 const MAIN_OK_MPS = 42.5 * 0.44704; // ridden at 40-45 mph, whatever the limit
 const STOP_CLEARANCE_M = 90; // keep Google Maps stops this far from highways, or it may put them on one
@@ -66,6 +69,7 @@ class Graph {
 
   edge(a: number, b: number, flags: number, len: number, sec: number, cf: number, cr: number, g: number[]) {
     if (flags & MAIN && (flags & 3) !== HIGHWAY && this.mainOkAt(a) && this.mainOkAt(b)) flags = (flags & ~MAIN) | MAIN_OK;
+    if (Math.max(cf, cr) >= UNPAVED_COST) flags |= UNPAVED;
     const h = this.target.length;
     this.len.push(len); this.sec.push(sec); this.kind.push(flags & 3); this.flags.push(flags); this.geom.push(g);
     this.legal.push(cf > 0, cr > 0);
@@ -152,16 +156,18 @@ class Graph {
   }
 
   /** A good place for a loop to turn: a junction on through back roads, as close to p as possible. */
-  turnPoint(p: LatLng, maxM: number, start: LatLng): number {
-    const from = this.snap(start), ok = this.throughRoads(), home = this.group[from], px = (p.lng + 180) * 1e6, py = (p.lat + 90) * 1e6;
+  turnPoint(p: LatLng, maxM: number, start: LatLng, shape: RideShape): number {
+    // Out and back may turn around at the end of a road; a loop has to go through.
+    const outback = shape === 'outback';
+    const from = this.snap(start), ok = outback ? this.mainNetwork() : this.throughRoads(), home = this.group[from], px = (p.lng + 180) * 1e6, py = (p.lat + 90) * 1e6;
     let best = maxM, bi = -1;
     for (let v = 0; v < this.x.length; v++) {
       if (!ok[v] || this.group[v] !== home) continue;
       const d = this.dist(this.x[v], this.y[v], px, py);
       if (d >= best) continue;
       let back = 0;
-      for (let h = this.head[v]; h >= 0; h = this.next[h]) if ((this.kind[h >> 1] === 1 || this.flags[h >> 1] & MAIN_OK) && ok[this.target[h]]) back++;
-      if (back >= 2) { best = d; bi = v; }
+      for (let h = this.head[v]; h >= 0; h = this.next[h]) if ((this.kind[h >> 1] === 1 || this.flags[h >> 1] & MAIN_OK) && ok[this.target[h]] && !(outback && this.flags[h >> 1] & UNPAVED)) back++;
+      if (back >= (outback ? 1 : 2)) { best = d; bi = v; }
     }
     return bi;
   }
@@ -251,7 +257,7 @@ class Graph {
    * our prediction of what Google Maps would do.
    * (A* over half-edges, so turn restrictions and turn costs work.)
    */
-  path(from: number, to: number, used: Set<number>, fastest = false, highwayFactor = 1, maxCost = Infinity): number[] | null {
+  path(from: number, to: number, used: Set<number>, fastest = false, highwayFactor = 1, maxCost = Infinity, reuse = REUSE_PENALTY): number[] | null {
     if (from === to) return [];
     const N = this.target.length, g = new Float64Array(N).fill(Infinity), prev = new Int32Array(N).fill(-1), done = new Uint8Array(N);
     const tx = this.x[to], ty = this.y[to];
@@ -277,7 +283,7 @@ class Graph {
     };
     const relax = (h: number, base: number, via: number) => {
       if (done[h] || (fastest ? !this.legal[h] : !this.cost[h])) return;
-      const d = base + (fastest ? this.sec[h >> 1] * (this.kind[h >> 1] === HIGHWAY ? highwayFactor : 1) : this.len[h >> 1] * this.cost[h] * (used.has(h >> 1) ? REUSE_PENALTY : 1));
+      const d = base + (fastest ? this.sec[h >> 1] * (this.kind[h >> 1] === HIGHWAY ? highwayFactor : 1) : this.len[h >> 1] * this.cost[h] * (used.has(h >> 1) ? reuse : 1));
       if (d >= g[h] || d > maxCost) return;
       g[h] = d; prev[h] = via;
       const t = this.target[h];
@@ -379,9 +385,10 @@ async function graphAround(points: LatLng[]): Promise<Graph | null> {
 }
 
 /** Moves a loop's turn point onto a nearby through road. Returns p unchanged if there's nothing better. */
-export async function localTurnPoint(start: LatLng, p: LatLng): Promise<LatLng> {
+export async function localTurnPoint(start: LatLng, p: LatLng, shape: RideShape = 'loop'): Promise<LatLng> {
   const gr = await graphAround([start, p]).catch(() => null);
-  const v = gr ? gr.turnPoint(p, haversine(start, p) * 0.5, start) : -1;
+  const v = gr ? gr.turnPoint(p, haversine(start, p) * 0.5, start, shape) : -1;
+  if (gr && v < 0 && shape === 'outback') throw new Error('No good place to turn around that way.');
   return v >= 0 ? gr!.at(v) : p;
 }
 
@@ -389,7 +396,7 @@ export async function localTurnPoint(start: LatLng, p: LatLng): Promise<LatLng> 
 export const isLocal = async (p: LatLng) => !!(await tileList())?.has(tileOf(p).join('_'));
 
 /** Route on the device. Null if outside the covered area. */
-export async function planLocal(waypoints: Waypoint[], roundTrip: boolean): Promise<PlannedRoute | null> {
+export async function planLocal(waypoints: Waypoint[], roundTrip: boolean, shape: RideShape = 'loop'): Promise<PlannedRoute | null> {
   const stops = roundTrip ? [...waypoints, waypoints[0]] : waypoints;
   // If the road data won't load, say so. Don't fall back to the server: it doesn't know our no-highway rule.
   const gr = await graphAround(stops);
@@ -400,19 +407,20 @@ export async function planLocal(waypoints: Waypoint[], roundTrip: boolean): Prom
     // For loops, give up early on a leg that would be a poor ride anyway; there are plenty of others
     // (except where main roads are the only way).
     const cap = roundTrip && !gr.mainOkAt(nodes[0]) ? 5 * haversine(gr.at(nodes[i - 1]), gr.at(nodes[i])) + 10000 : Infinity;
-    const leg = gr.path(nodes[i - 1], nodes[i], used, false, 1, cap);
+    const leg = gr.path(nodes[i - 1], nodes[i], used, false, 1, cap, shape === 'outback' ? OUTBACK_REUSE_PENALTY : REUSE_PENALTY);
     if (!leg) throw new Error("Couldn't find a way there without a main highway.");
     route.push(...leg);
     if (roundTrip) leg.forEach((h) => used.add(h >> 1));
   }
   const coords: LatLng[] = [gr.at(nodes[0])];
-  let distanceM = 0, timeS = 0, cost = 0, back = 0, big = 0, calm = 0, unknown = 0, mainOk = 0;
+  let distanceM = 0, timeS = 0, cost = 0, back = 0, big = 0, calm = 0, unknown = 0, mainOk = 0, unpavedM = 0;
   for (const h of route) {
     const e = h >> 1, p = gr.points(h), nc = gr.nodeCost[gr.target[h]];
     for (let i = 2; i < p.length; i += 2) coords.push({ lat: p[i + 1] / 1e6 - 90, lng: p[i] / 1e6 - 180 });
     distanceM += gr.len[e]; timeS += rideSeconds(gr, e) + delay(nc);
     cost += gr.len[e] * gr.cost[h] + nc;
     if (!(gr.flags[e] & (FAST | MULTI))) calm += gr.len[e];
+    if (gr.flags[e] & UNPAVED) unpavedM += gr.len[e];
     if (gr.flags[e] & MAIN_OK) mainOk += gr.len[e];
     if (gr.flags[e] & UNKNOWN_LIMIT) unknown += gr.len[e];
     if (gr.kind[e] === 1) back += gr.len[e]; else if (gr.kind[e] === 2) big += gr.len[e];
@@ -421,7 +429,7 @@ export async function planLocal(waypoints: Waypoint[], roundTrip: boolean): Prom
   const plan: PlannedRoute = {
     waypoints, roundTrip, coords, distanceM, timeS,
     stats: {
-      backRoadShare: back / total, bigRoadShare: big / total, calmShare: calm / total, unknownLimitShare: unknown / total, highwayM: gr.highwayRun(route), mainRoadShare: mainOk / total, avgCost: cost / total,
+      backRoadShare: back / total, bigRoadShare: big / total, calmShare: calm / total, unknownLimitShare: unknown / total, highwayM: gr.highwayRun(route), mainRoadShare: mainOk / total, unpavedM, avgCost: cost / total,
       curvinessDegPerMi: curviness(coords), overlap: overlap(coords),
     },
   };
@@ -441,17 +449,17 @@ export function addPins(plan: PlannedRoute, maxPins = 26): PlannedRoute {
   if (!r) return plan;
   const { gr } = r;
   // Break long roads in half first, so there's always somewhere to put a stop on them.
-  const route: number[] = [];
+  // (A road ridden twice is only split once; `current` then gives the pieces for both passes.)
   for (const h of r.route.flatMap((q) => gr.current(q))) {
     const e = h >> 1;
-    if (!gr.cost[h] || gr.len[e] < 260) { route.push(h); continue; }
+    if (!gr.cost[h] || gr.len[e] < 260) continue;
     const p = gr.points(2 * e), half = gr.len[e] / 2;
     let s = 0, i = 0;
     while (i + 5 < p.length && s + gr.dist(p[i], p[i + 1], p[i + 2], p[i + 3]) < half) { s += gr.dist(p[i], p[i + 1], p[i + 2], p[i + 3]); i += 2; }
     const d = gr.dist(p[i], p[i + 1], p[i + 2], p[i + 3]), t = d ? Math.max(0, Math.min(1, (half - s) / d)) : 0;
     gr.split(e, i, Math.round(p[i] + (p[i + 2] - p[i]) * t), Math.round(p[i + 1] + (p[i + 3] - p[i + 1]) * t));
-    route.push(...gr.current(h));
   }
+  const route = r.route.flatMap((h) => gr.current(h));
   const K = route.length, node = (i: number) => (i ? gr.target[route[i - 1]] : r.from), len = (i: number) => gr.len[route[i] >> 1];
   // We ask Google to avoid highways, but it doesn't always. Plan for both.
   const follow = (i: number, j: number) => [AVOID_HIGHWAY, 0.9].map((f) => gr.path(node(i), node(j), new Set(), true, f) ?? []);

@@ -10,7 +10,7 @@ import { planRoute } from '../routing/brouter';
 import { addPins } from '../routing/local';
 import { compass, LoopCandidate, LoopTarget, loopProblem, suggestLoops } from '../routing/loops';
 import { addPlace, addRoute, deletePlace, getPlaces, getRoutes, uid } from '../storage';
-import { PlannedRoute, SavedPlace, SavedRoute, Waypoint } from '../types';
+import { PlannedRoute, RideShape, SavedPlace, SavedRoute, Waypoint } from '../types';
 import { Button, colors, s } from '../ui';
 
 const ROUGH_LOCATION_M = 150; // GPS is usually within 50 m; more than this can be the wrong road
@@ -63,6 +63,8 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
   // Where to centre the map after a search or GPS fix (not after a map tap).
   const [focus, setFocus] = useState<Waypoint | undefined>();
   const [accuracyM, setAccuracyM] = useState<number | undefined>();
+  const [shape, setShape] = useState<RideShape>('loop');
+  const [offerOutback, setOfferOutback] = useState(false);
   const [targetKind, setTargetKind] = useState<LoopTarget['kind']>('minutes');
   const [hours, setHours] = useState('2');
   const [minMiles, setMinMiles] = useState('50');
@@ -85,8 +87,10 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
   const findStart = (w: Waypoint, accuracy?: number) => { pickStart(w); setFocus(w); setAccuracyM(accuracy); };
   const changeWaypoints = (w: Waypoint[]) => { setWaypoints(w); setRoute(null); setViewing(null); };
 
-  const findLoops = async () => {
+  const changeShape = (v: RideShape) => { setShape(v); setLoops([]); setErr(''); setOfferOutback(false); };
+  const findLoops = async (shape: RideShape) => {
     if (!start) return;
+    setOfferOutback(false);
     let target: LoopTarget;
     if (targetKind === 'minutes') {
       if (!(toNumber(hours) > 0)) return setErr('Enter how long you want to ride.');
@@ -99,17 +103,18 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
     setErr(''); setLoops([]);
     try {
       const saved = (await getRoutes()).map((r) => r.coords);
-      const { loops: res, hidSaved } = await suggestLoops(start, target, setBusy, 6, saved);
+      const { loops: res, hidSaved } = await suggestLoops(start, target, setBusy, 6, saved, shape);
       setHid(hidSaved);
-      if (!res.length) setErr('No new loops found from here that stay off the main highways. Try a different length, or start from a side street nearby.');
-      const problem = res.length ? loopProblem(res[0], target) : null;
+      if (!res.length) setErr(`No new ${shape === 'loop' ? 'loops' : 'rides'} found from here that stay off the main highways. Try a different length, or start from a side street nearby.`);
+      const problem = res.length ? loopProblem(res[0], target, shape) : null;
+      setOfferOutback(shape === 'loop' && (res.length < 3 || problem === 'length' || problem === 'backtracks'));
       setNotice(
         problem === 'backtracks'
           ? "We couldn't find a true loop of about that length from here, so this ride comes back partly on the same roads. Where roads are few, a longer ride often works better."
           : problem === 'length'
-            ? `We couldn't find a true loop of about that length from here. The closest we found: ${fmtMiles(res[0].distanceM)}, about ${fmtTime(res[0].timeS)}.`
+            ? `We couldn't find a ${shape === 'loop' ? 'true loop' : 'ride'} of about that length from here. The closest we found: ${fmtMiles(res[0].distanceM)}, about ${fmtTime(res[0].timeS)}.`
             : problem === 'busy'
-              ? `We couldn't find a loop here that's at least 90% on roads of 40 mph or less with one lane each way. These are the calmest we found.`
+              ? `We couldn't find a ${shape === 'loop' ? 'loop' : 'ride'} here that's at least 90% on roads of 40 mph or less with one lane each way. These are the calmest we found.`
               : '');
       setLoops(res); setSel(0);
     } catch (e: any) {
@@ -129,7 +134,7 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
 
   const loopPanel = (
     <>
-      <Text style={s.muted}>Pick where you're starting and how long you want to ride. We'll suggest loops on single-lane, low-traffic, scenic roads.</Text>
+      <Text style={s.muted}>Pick where you're starting and how long you want to ride. We'll suggest rides on single-lane, low-traffic, scenic roads.</Text>
       <Text style={{ fontWeight: '700' }}>Start</Text>
       {start ? (
         <>
@@ -162,6 +167,10 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
         </>
       )}
 
+      <Text style={{ fontWeight: '700' }}>What kind of ride?</Text>
+      <Segmented value={shape} options={[['loop', 'Full loop'], ['outback', 'Out and back']]} onChange={changeShape} />
+      {shape === 'outback' && <Text style={s.muted}>Out to a turnaround and back, with little loops where there's a good side road. Best for short rides.</Text>}
+
       <Text style={{ fontWeight: '700' }}>How long?</Text>
       <View style={s.row}>
         {targetKind === 'minutes' ? (
@@ -178,15 +187,16 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
         </View>
       </View>
 
-      <Button title={busy ? busy : 'Suggest loops'} onPress={findLoops} disabled={!!busy || !start} />
+      <Button title={busy ? busy : shape === 'loop' ? 'Suggest loops' : 'Suggest rides'} onPress={() => findLoops(shape)} disabled={!!busy || !start} />
       {!!busy && <ActivityIndicator color={colors.accent} />}
 
       {!!notice && loops.length > 0 && <Text style={{ color: '#c92a2a' }}>{notice}</Text>}
+      {offerOutback && !busy && <Button title="Show out and back rides" kind="secondary" onPress={() => { changeShape('outback'); findLoops('outback'); }} />}
       {loops.map((l, i) => (
         <Pressable key={i} onPress={() => setSel(i)} style={[s.card, { borderColor: i === sel ? LOOP_COLORS[i] : colors.border, borderWidth: i === sel ? 2 : 1 }]}>
           <View style={s.row}>
             <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: LOOP_COLORS[i] }} />
-            <Text style={{ fontWeight: '700', flex: 1 }}>Loop {i + 1} · heads {compass(l.bearing)}</Text>
+            <Text style={{ fontWeight: '700', flex: 1 }}>{shape === 'loop' ? 'Loop' : 'Ride'} {i + 1} · heads {compass(l.bearing)}</Text>
             <Text style={{ fontWeight: '700' }}>{fmtMiles(l.distanceM)} · ~{fmtTime(l.timeS)}</Text>
           </View>
           <RouteStatsLine stats={l.stats} />
@@ -198,7 +208,7 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
           Not every road's speed limit is on record. Where it's missing, we go by the type of road.
         </Text>
       )}
-      {selected && <SaveBox route={selected} defaultName={`${startName} ${compass(selected.bearing)} loop (${fmtMiles(selected.distanceM)})`} onSaved={onSaved} />}
+      {selected && <SaveBox route={selected} defaultName={`${startName} ${compass(selected.bearing)} ${shape === 'loop' ? 'loop' : 'out and back'} (${fmtMiles(selected.distanceM)})`} onSaved={onSaved} />}
     </>
   );
 
@@ -252,7 +262,7 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
     <ScrollView style={wide ? { flexGrow: 0, width: 380 } : { flex: 1 }} contentContainerStyle={{ padding: 14, gap: 12 }}>
       {viewingPanel || (
         <>
-          <Segmented value={mode} options={[['loop', 'Day ride (loop)'], ['p2p', 'Point to point']]} onChange={(m) => { setMode(m); setErr(''); }} />
+          <Segmented value={mode} options={[['loop', 'Day ride'], ['p2p', 'Point to point']]} onChange={(m) => { setMode(m); setErr(''); }} />
           {mode === 'loop' ? loopPanel : p2pPanel}
           {!!err && <Text style={{ color: '#c92a2a' }}>{err}</Text>}
         </>

@@ -15,6 +15,8 @@ export type RouteStats = {
   calmShare?: number;
   /** Share whose speed limit isn't recorded, so calmShare rests on a guess from the road type. */
   unknownLimitShare?: number;
+  /** Distance on roads recorded as unpaved, in metres. */
+  unpavedM?: number;
   /** Share on main roads allowed as an exception (Rt 28 and 30 near Indian Lake). */
   mainRoadShare?: number;
   /** Longest unbroken stretch on a main highway, in metres. */
@@ -51,6 +53,9 @@ export type RideLog = {
   rating: number; // 1-5
   notes: string;
 };
+
+/** A full loop, or out to a turnaround and back with little loops where side roads allow. */
+export type RideShape = 'loop' | 'outback';
 
 /** A start the rider uses often. Kept only on their device. */
 export interface SavedPlace { id: string; name: string; lat: number; lng: number }

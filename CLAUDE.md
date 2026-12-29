@@ -44,7 +44,7 @@ Check what's installed, and install only what's missing:
 
 A ride planner for leisure motorcycle riders (originally built for a family in northern New Jersey):
 
-- **Day ride (loop):** pick a start point and a time or distance, and it suggests up to 6 loops on pleasant roads (single lane each way, low traffic, scenic, curvy), avoiding highways and highway-like roads.
+- **Day ride:** pick a start point, full loop or out and back, and a time or distance, and it suggests up to 6 loops on pleasant roads (single lane each way, low traffic, scenic, curvy), avoiding highways and highway-like roads.
 - **Point to point:** route through chosen stops using the same road preferences.
 - **Navigate:** "Ride with Google Maps" starts Google's turn-by-turn directions from where the phone is, going to the route's start first; "Preview in Google Maps" shows just the route (split into parts, see Routing) or a GPX download for apps like OsmAnd that follow a track exactly.
 - **Saved starts:** up to 2 named start points (`MAX_PLACES`), stored only on her device.
@@ -90,6 +90,7 @@ routing-server/               ← optional local BRouter server (needs Java 17+)
 - **Exception she asked for:** around Indian Lake NY (`MAIN_OK_AREA` in `local.ts`), main roads such as Rt 28 and 30 (climbing lanes included) are allowed but used as little as possible. Ride times assume 40-45 mph on them (`MAIN_OK_MPS`). Freeways still never.
 - **No highways, ever.** Freeways (287, 80...) are never routed; main highways (Rt 10, Rt 46...: the `MAIN` flag) only for up to 0.1 mile at a time (`MAX_HIGHWAY_M`). Loops that break this, or where we predict Google would, are never offered, not even as a fallback. Google Maps stops are kept 90 m away from highways, because Google snaps a stop on a bridge onto the highway underneath.
 - **Loops** (`loops.ts`): loop shapes in up to 16 directions (start → two turn points → start) are routed, resized toward the target length, cleaned of dead-end spurs and scored. A true loop has at most ~20% on roads used twice and is within 20% of the requested hours (35% from the server) or inside the mile range. If none qualifies, the closest alternatives are shown and the screen says what's wrong (`loopProblem`).
+- **Out and back** (`RideShape` 'outback'): one turnaround (or two close together) and a mild penalty for reusing roads, so the way back takes side roads as little loops. No dirt roads. Meant for short rides, and offered when a full-loop search finds fewer than 3 that fit (common around Indian Lake).
 - **Google Maps takes the fastest road between stops**, so a calm loop with too few stops turns into a highway ride. `addPins` (`local.ts`) predicts where Google would leave our route and puts stops there. Google allows about 9 per link, so longer rides are split into parts (`parts.ts`, `MapsButtons.tsx`).
 - **Be gentle with the public server.** Outside our area, each loop search makes about 15–40 requests. It's a free volunteer service and it throttles (HTTP 403) when hammered, so don't run loop searches in tight automated test loops against it.
 

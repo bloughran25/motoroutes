@@ -1,4 +1,4 @@
-import { LatLng, PlannedRoute, Waypoint } from '../types';
+import { LatLng, PlannedRoute, RideShape, Waypoint } from '../types';
 import { cellKey, cellSet, destination, haversine, jaccard, resample } from './geo';
 import { addPins, isLocal, localTurnPoint, MAX_HIGHWAY_M } from './local';
 import { adaptiveTimeout, isServerBusy, planRoute } from './brouter';
@@ -10,6 +10,7 @@ export type LoopCandidate = PlannedRoute & { bearing: number; score: number };
 
 // Overlap counts only the return pass, so 0.1 means about 20% of the ride is on a road used twice.
 const MAX_OVERLAP = 0.1;
+const MAX_UNPAVED_M = 160;
 // Roads wind ~1.35x vs straight lines.
 const ROAD_FACTOR = 1.35;
 // Perimeter of start→A→B→start with A,B at radius r, ±spread degrees: 2r + 2r·sin(spread).
@@ -39,7 +40,7 @@ function lengthIsFine(r: PlannedRoute, t: LoopTarget) {
   return t.kind === 'miles' ? milesInRange(r, t) : Math.abs(lengthError(r, t) - 1) <= 0.15;
 }
 
-function score(r: PlannedRoute, t: LoopTarget) {
+function score(r: PlannedRoute, t: LoopTarget, shape: RideShape) {
   const s = r.stats!;
   const parts = r.pins ? mapsParts(r) : 1;
   // Anywhere inside a mile range is equally good.
@@ -51,7 +52,7 @@ function score(r: PlannedRoute, t: LoopTarget) {
     1.0 * (1.6 - Math.min(s.avgCost, 2.6)) - // pleasantness from the routing profile
     1.5 * s.bigRoadShare +
     0.4 * Math.min(s.curvinessDegPerMi / 400, 1) -
-    3 * s.overlap -
+    (shape === 'outback' ? 1.5 : 3) * s.overlap - // out and back: the more little loops the better
     1.2 * Math.max(0, lenOff - 0.1)
   );
 }
@@ -60,18 +61,20 @@ function score(r: PlannedRoute, t: LoopTarget) {
 export const MIN_CALM = 0.9;
 
 /** Why a suggestion isn't what the rider asked for, or null if it's a true, calm loop of about the right length. */
-export function loopProblem(r: PlannedRoute, t: LoopTarget): 'backtracks' | 'length' | 'busy' | null {
-  if (r.stats!.overlap > MAX_OVERLAP) return 'backtracks';
+export function loopProblem(r: PlannedRoute, t: LoopTarget, shape: RideShape = 'loop'): 'backtracks' | 'length' | 'busy' | null {
+  if (shape === 'loop' && r.stats!.overlap > MAX_OVERLAP) return 'backtracks';
   // On the device we can try plenty of loops, so hold out for a closer match.
   const slack = r.stats!.calmShare === undefined ? 0.35 : 0.2;
   const ok = t.kind === 'miles' ? milesInRange(r, t) : Math.abs(lengthError(r, t) - 1) <= slack;
   if (!ok) return 'length';
-  return (r.stats!.calmShare ?? 1) < MIN_CALM ? 'busy' : null;
+  // Around Indian Lake, Rt 28 and 30 are allowed, so they don't count against a ride (just its ranking).
+  return (r.stats!.calmShare ?? 1) + (r.stats!.mainRoadShare ?? 0) < MIN_CALM ? 'busy' : null;
 }
 
-async function loopWaypoints(start: Waypoint, r: number, { b, spread }: Shape): Promise<Waypoint[]> {
+async function loopWaypoints(start: Waypoint, r: number, { b, spread }: Shape, shape: RideShape): Promise<Waypoint[]> {
+  if (!spread) return [start, await localTurnPoint(start, destination(start, r, b), shape)];
   const [p, q] = [b - spread, b + spread].map((deg) => destination(start, r, deg));
-  return [start, await localTurnPoint(start, p), await localTurnPoint(start, q)];
+  return [start, await localTurnPoint(start, p, shape), await localTurnPoint(start, q, shape)];
 }
 
 /** Run async tasks with limited concurrency (be polite to the public BRouter server). */
@@ -93,14 +96,14 @@ type Shape = { b: number; spread: number };
 
 /** Route a batch of loop shapes, resize them toward the target length and trim dead-end spurs. */
 async function buildCandidates(
-  start: Waypoint, target: LoopTarget, shapes: Shape[], deadline: number,
+  start: Waypoint, target: LoopTarget, shape: RideShape, shapes: Shape[], deadline: number,
   onProgress?: (msg: string) => void, onError?: (e: unknown) => void,
 ): Promise<LoopCandidate[]> {
   const outOfTime = () => Date.now() > deadline;
   const first = await pool(
     shapes.map((sh) => async () => {
       const r = targetMeters(target) / (perimeterPerR(sh.spread) * ROAD_FACTOR);
-      return { sh, r, route: await planRoute(await loopWaypoints(start, r, sh), true, adaptiveTimeout) };
+      return { sh, r, route: await planRoute(await loopWaypoints(start, r, sh, shape), true, adaptiveTimeout, shape) };
     }),
     4,
     onError,
@@ -115,7 +118,7 @@ async function buildCandidates(
       if (lengthIsFine(c.route, target) || outOfTime()) return c;
       const r = c.r / Math.min(2, Math.max(0.5, err));
       try {
-        const route = await planRoute(await loopWaypoints(start, r, c.sh), true, adaptiveTimeout);
+        const route = await planRoute(await loopWaypoints(start, r, c.sh, shape), true, adaptiveTimeout, shape);
         return Math.abs(lengthError(route, target) - 1) < Math.abs(err - 1) ? { sh: c.sh, r, route } : c;
       } catch {
         return c; // resized turn points unroutable (e.g. in a lake): keep the original
@@ -130,8 +133,10 @@ async function buildCandidates(
 
   const ranked = tuned
     .filter((c): c is NonNullable<typeof c> => !!c)
-    .map((c) => ({ ...c.route, bearing: c.sh.b, score: score(c.route, target) }))
+    .map((c) => ({ ...c.route, bearing: c.sh.b, score: score(c.route, target, shape) }))
     .sort((a, b) => b.score - a.score);
+
+  if (shape === 'outback') return ranked; // spurs are the point
 
   // Remove dead-end spurs (turn point landed at the end of a road) on the best few.
   onProgress?.('Smoothing loops…');
@@ -140,7 +145,7 @@ async function buildCandidates(
       const wps = trimSpur(c);
       if (!wps || outOfTime()) return c;
       const route = await planRoute(wps, true, adaptiveTimeout);
-      const s = score(route, target);
+      const s = score(route, target, shape);
       return s > c.score ? { ...route, bearing: c.bearing, score: s } : c;
     }),
     4,
@@ -169,6 +174,7 @@ export async function suggestLoops(
   count = 6,
   /** Rides already saved: anything that mostly follows one of these is left out. */
   saved: LatLng[][] = [],
+  shape: RideShape = 'loop',
 ): Promise<{ loops: LoopCandidate[]; hidSaved: boolean }> {
   const savedCells = saved.map(cellSet);
   let hidSaved = false;
@@ -185,31 +191,40 @@ export async function suggestLoops(
   const onError = (e: unknown) => { busy ||= !local && isServerBusy(e); lastError = e; };
   let all: LoopCandidate[] = [];
   const explore = async (t: LoopTarget, shapes: Shape[]) => {
-    all = all.concat(fresh(await buildCandidates(start, t, shapes, deadline, onProgress, onError)));
+    all = all.concat(fresh(await buildCandidates(start, t, shape, shapes, deadline, onProgress, onError)));
   };
   const around = (n: number, spread: number, offset = 0) =>
     Array.from({ length: n }, (_, i) => ({ b: offset + (i * 360) / n, spread }));
   // Take a few extra, work out how well Google Maps can follow each, then keep the best.
   const choose = (cands: LoopCandidate[]) =>
     pickDistinct(cands, local ? count + 6 : count)
-      .map((c) => { const p = addPins(c); return { ...c, ...p, score: score(p, target) }; })
+      .map((c) => { const p = addPins(c); return { ...c, ...p, score: score(p, target, shape) }; })
       // Google would take a highway here whatever stops we add.
       .filter((c) => (c.pinHighwayM ?? 0) <= MAX_HIGHWAY_M)
       .sort((a, b) => b.score - a.score)
       .slice(0, count);
   // Main highways are out, full stop: these are never offered, not even as a fallback.
-  const allowed = () => all.filter((c) => (c.stats!.highwayM ?? 0) <= MAX_HIGHWAY_M);
-  const good = () => allowed().filter((c) => loopProblem(c, target) === null);
+  // Out-and-back rides can go down any side road, so also keep those off dirt.
+  const allowed = () => all.filter((c) =>
+    (c.stats!.highwayM ?? 0) <= MAX_HIGHWAY_M && (shape === 'loop' || (c.stats!.unpavedM ?? 0) <= MAX_UNPAVED_M));
+  const good = () => allowed().filter((c) => loopProblem(c, target, shape) === null);
   const enough = () => pickDistinct(good(), count).length >= count;
 
   onProgress?.(local ? 'Finding loops…' : 'Finding loops (can take a minute or two)…');
   // On the device extra searching is free; on the shared server, only look further if we must.
-  await explore(target, around(local ? 16 : 8, 60));
-  if (!enough() && Date.now() < deadline) await explore(target, around(local ? 16 : 8, 40, local ? 11.25 : 22.5));
+  // Out and back: a single turnaround point (spread 0), or two near each other to go around something.
+  const spreads = shape === 'loop' ? [60, 40] : [0, 20];
+  await explore(target, around(local ? 16 : 8, spreads[0]));
+  if ((!enough() || (local && shape === 'outback')) && Date.now() < deadline) {
+    await explore(target, around(local ? 16 : 8, spreads[1], local ? 11.25 : 22.5));
+  }
   if (local) {
     // Wider, narrower and in-between shapes until there are enough good ones (or it's taking too long).
     const giveUp = Date.now() + EXTRA_SEARCH_MS;
-    for (const [spread, offset] of [[80, 0], [50, 5.6], [30, 5.6], [70, 16.9], [45, 0], [60, 11.25], [35, 16.9], [90, 11.25]]) {
+    const more = shape === 'loop'
+      ? [[80, 0], [50, 5.6], [30, 5.6], [70, 16.9], [45, 0], [60, 11.25], [35, 16.9], [90, 11.25]]
+      : [[0, 11.25], [30, 5.6], [10, 5.6], [0, 5.6], [0, 16.9]];
+    for (const [spread, offset] of more) {
       if (enough() || Date.now() > giveUp) break;
       await explore(target, around(16, spread, offset));
     }
@@ -219,12 +234,12 @@ export async function suggestLoops(
   if (busy) throw new Error(SERVER_BUSY);
 
   // Nothing fits. Best alternative first: right length but busier roads...
-  const problem = (p: string) => allowed().filter((c) => loopProblem(c, target) === p);
+  const problem = (p: string) => allowed().filter((c) => loopProblem(c, target, shape) === p);
   if (problem('busy').length) {
     return { loops: choose(problem('busy')).sort((a, b) => b.stats!.calmShare! - a.stats!.calmShare!), hidSaved };
   }
   // ...then a true loop of another length. Where roads are few, a longer one may be close by.
-  if (local) {
+  if (local && shape === 'loop') {
     for (const k of [1.6, 2.5]) {
       await explore(target.kind === 'miles' ? { ...target, min: target.min * k, max: target.max * k } : { ...target, value: target.value * k }, around(8, 60));
     }
