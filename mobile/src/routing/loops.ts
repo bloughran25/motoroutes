@@ -1,13 +1,13 @@
 import { LatLng, PlannedRoute, Waypoint } from '../types';
 import { cellKey, cellSet, destination, haversine, jaccard, resample } from './geo';
-import { isLocal, localTurnPoint } from './local';
+import { addPins, isLocal, localTurnPoint } from './local';
 import { adaptiveTimeout, isServerBusy, planRoute } from './brouter';
+import { mapsParts } from './parts';
 
 export type LoopTarget = { kind: 'miles'; min: number; max: number } | { kind: 'minutes'; value: number };
 
 export type LoopCandidate = PlannedRoute & { bearing: number; score: number };
 
-const BEARINGS = [0, 45, 90, 135, 180, 225, 270, 315];
 // Overlap counts only the return pass, so 0.1 means about 20% of the ride is on a road used twice.
 const MAX_OVERLAP = 0.1;
 // Roads wind ~1.35x vs straight lines.
@@ -40,9 +40,12 @@ function lengthIsFine(r: PlannedRoute, t: LoopTarget) {
 
 function score(r: PlannedRoute, t: LoopTarget) {
   const s = r.stats!;
+  const parts = r.pins ? mapsParts(r) : 1;
   // Anywhere inside a mile range is equally good.
   const lenOff = t.kind === 'miles' && milesInRange(r, t) ? 0 : Math.abs(lengthError(r, t) - 1);
   return (
+    2.0 * (s.calmShare ?? 0.9) - // 40 mph or less, one lane each way
+    0.15 * (parts - 1) +
     1.0 * s.backRoadShare +
     1.0 * (1.6 - Math.min(s.avgCost, 2.6)) - // pleasantness from the routing profile
     1.5 * s.bigRoadShare +
@@ -52,11 +55,17 @@ function score(r: PlannedRoute, t: LoopTarget) {
   );
 }
 
-/** Why a suggestion isn't what the rider asked for, or null if it's a true loop of about the right length. */
-export function loopProblem(r: PlannedRoute, t: LoopTarget): 'backtracks' | 'length' | null {
+/** At least this much of a ride should be on roads of 40 mph or less with one lane each way. */
+export const MIN_CALM = 0.9;
+
+/** Why a suggestion isn't what the rider asked for, or null if it's a true, calm loop of about the right length. */
+export function loopProblem(r: PlannedRoute, t: LoopTarget): 'backtracks' | 'length' | 'busy' | null {
   if (r.stats!.overlap > MAX_OVERLAP) return 'backtracks';
-  const ok = t.kind === 'miles' ? milesInRange(r, t) : Math.abs(lengthError(r, t) - 1) <= 0.35;
-  return ok ? null : 'length';
+  // On the device we can try plenty of loops, so hold out for a closer match.
+  const slack = r.stats!.calmShare === undefined ? 0.35 : 0.2;
+  const ok = t.kind === 'miles' ? milesInRange(r, t) : Math.abs(lengthError(r, t) - 1) <= slack;
+  if (!ok) return 'length';
+  return (r.stats!.calmShare ?? 1) < MIN_CALM ? 'busy' : null;
 }
 
 async function loopWaypoints(start: Waypoint, r: number, { b, spread }: Shape): Promise<Waypoint[]> {
@@ -149,46 +158,60 @@ export async function suggestLoops(
   start: Waypoint,
   target: LoopTarget,
   onProgress?: (msg: string) => void,
-  count = 3,
-): Promise<LoopCandidate[]> {
-  const isRealLoop = (c: LoopCandidate) => loopProblem(c, target) === null;
-
+  count = 6,
+  /** Rides already saved: anything that mostly follows one of these is left out. */
+  saved: LatLng[][] = [],
+): Promise<{ loops: LoopCandidate[]; hidSaved: boolean }> {
+  const savedCells = saved.map(cellSet);
+  let hidSaved = false;
+  const fresh = (cands: LoopCandidate[]) => cands.filter((c) => {
+    const cells = cellSet(c.coords);
+    const known = savedCells.some((sv) => jaccard(sv, cells) >= 0.5);
+    hidSaved ||= known;
+    return !known;
+  });
+  const local = await isLocal(start);
   const deadline = Date.now() + SEARCH_BUDGET_MS;
   let busy = false;
   const onError = (e: unknown) => { busy ||= isServerBusy(e); };
+  let all: LoopCandidate[] = [];
+  const explore = async (t: LoopTarget, shapes: Shape[]) => {
+    all = all.concat(fresh(await buildCandidates(start, t, shapes, deadline, onProgress, onError)));
+  };
+  const around = (n: number, spread: number, offset = 0) =>
+    Array.from({ length: n }, (_, i) => ({ b: offset + (i * 360) / n, spread }));
+  // Take a few extra, work out how well Google Maps can follow each, then keep the best.
+  const choose = (cands: LoopCandidate[]) =>
+    pickDistinct(cands, local ? count + 4 : count)
+      .map((c) => { const p = addPins(c); return { ...c, ...p, score: score(p, target) }; })
+      .sort((a, b) => b.score - a.score)
+      .slice(0, count);
+  const good = () => all.filter((c) => loopProblem(c, target) === null);
+  const enough = () => pickDistinct(good(), count).length >= count;
 
-  onProgress?.((await isLocal(start)) ? 'Finding loops…' : 'Finding loops (can take a minute or two)…');
-  let all = await buildCandidates(start, target, BEARINGS.map((b) => ({ b, spread: 60 })), deadline, onProgress, onError);
-  let picked = pickDistinct(all.filter(isRealLoop), count);
-
-  // Lakes and dead-end roads can spoil most directions. Only then, spend more requests on
-  // the in-between directions with a narrower loop shape.
-  if (picked.length < count && Date.now() < deadline) {
-    onProgress?.('Looking for better loops…');
-    all = all.concat(await buildCandidates(start, target, BEARINGS.map((b) => ({ b: b + 22.5, spread: 40 })), deadline, onProgress, onError));
-    picked = pickDistinct(all.filter(isRealLoop), count);
-  }
-  if (picked.length) return picked;
-
-  // Where roads are few there may be no loop that short, but a longer one close by. Looking
-  // costs nothing when routes are worked out on the device.
-  if (await isLocal(start)) {
-    for (const k of [1.6, 2.5]) {
-      const longer: LoopTarget = target.kind === 'miles'
-        ? { ...target, min: target.min * k, max: target.max * k }
-        : { ...target, value: target.value * k };
-      all = all.concat(await buildCandidates(start, longer, BEARINGS.map((b) => ({ b, spread: 60 })), deadline, onProgress, onError));
-    }
-  }
+  onProgress?.(local ? 'Finding loops…' : 'Finding loops (can take a minute or two)…');
+  // On the device extra searching is free; on the shared server, only look further if we must.
+  await explore(target, around(local ? 16 : 8, 60));
+  if (!enough() && Date.now() < deadline) await explore(target, around(local ? 16 : 8, 40, local ? 11.25 : 22.5));
+  if (local && !enough()) await explore(target, around(16, 80));
+  if (good().length) return { loops: choose(good()), hidSaved };
   // Don't blame the roads (or offer a leftover out-and-back) when the server dropped most options.
   if (busy) throw new Error(SERVER_BUSY);
 
-  // Nothing fits. Prefer a true loop of the wrong length, then a ride that doubles back.
-  // Offer just one; the screen explains what's wrong with it (see loopProblem).
-  const wrongLength = all.filter((c) => loopProblem(c, target) === 'length');
-  if (!wrongLength.length) return pickDistinct(all, 1);
+  // Nothing fits. Best alternative first: right length but busier roads...
+  const problem = (p: string) => all.filter((c) => loopProblem(c, target) === p);
+  if (problem('busy').length) {
+    return { loops: choose(problem('busy')).sort((a, b) => b.stats!.calmShare! - a.stats!.calmShare!), hidSaved };
+  }
+  // ...then a true loop of another length. Where roads are few, a longer one may be close by.
+  if (local) {
+    for (const k of [1.6, 2.5]) {
+      await explore(target.kind === 'miles' ? { ...target, min: target.min * k, max: target.max * k } : { ...target, value: target.value * k }, around(8, 60));
+    }
+  }
   const lengthGap = (c: LoopCandidate) => Math.abs(Math.log(lengthError(c, target)));
-  return wrongLength.sort((a, b) => lengthGap(a) - lengthGap(b)).slice(0, 1);
+  const wrongLength = problem('length').sort((a, b) => lengthGap(a) - lengthGap(b)).slice(0, 1);
+  return { loops: choose(wrongLength.length ? wrongLength : pickDistinct(all, 1)), hidSaved };
 }
 
 /**

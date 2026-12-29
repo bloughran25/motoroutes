@@ -11,6 +11,10 @@ export type RouteStats = {
   curvinessDegPerMi: number;
   /** Share of the route that re-traces itself (0 = perfect loop, 1 = pure out-and-back). */
   overlap: number;
+  /** Share with a limit of 40 mph or less AND one lane each way (0..1). Missing for routes from a server. */
+  calmShare?: number;
+  /** Share whose speed limit isn't recorded, so calmShare rests on a guess from the road type. */
+  unknownLimitShare?: number;
   /** BRouter profile cost per meter: lower = more scenic / less traffic / fewer lights. ~1.0 is ideal. */
   avgCost: number;
 };
@@ -22,6 +26,9 @@ export type PlannedRoute = {
   distanceM: number;
   timeS: number;
   stats?: RouteStats;
+  /** Stops to give Google Maps so it stays on this route, and how much of it we expect it to follow (0..1). */
+  pins?: LatLng[];
+  pinShare?: number;
 };
 
 export type SavedRoute = PlannedRoute & {

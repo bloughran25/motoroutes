@@ -1,4 +1,5 @@
 import { Alert, Linking, Platform } from 'react-native';
+import { STOPS_PER_PART } from './routing/parts';
 import { LatLng, PlannedRoute } from './types';
 
 const ll = (p: LatLng) => `${p.lat.toFixed(6)},${p.lng.toFixed(6)}`;
@@ -26,25 +27,30 @@ function sampleAlong(coords: LatLng[], n: number): LatLng[] {
 }
 
 /**
- * Google Maps link. Google allows about 9 stops in a link, so we pin the route with points
- * along OUR geometry to keep Google on our roads.
+ * Google Maps link for one part of a ride (part 0 is the first; see mapsParts). The stops keep
+ * Google on our roads; without them it takes faster ones.
  * - ride: turn-by-turn. Google only navigates from where the phone is, so there's no origin;
- *   the route's start is the first stop unless the rider is already there.
+ *   the start is the first stop unless the rider is already there.
  * - preview: just the planned route, beginning at its own start. No live directions.
  */
-export function googleMapsUrl(r: PlannedRoute, mode: 'ride' | 'preview', atStart = false): string {
-  const start = r.coords[0], via = sampleAlong(r.coords, 8);
+export function googleMapsUrl(r: PlannedRoute, mode: 'ride' | 'preview', part = 0, atStart = false): string {
+  const end = r.coords[r.coords.length - 1];
+  const stops = r.pins?.length ? r.pins : sampleAlong(r.coords, STOPS_PER_PART);
+  const all = [r.coords[0], ...stops, end];
+  const from = part * (STOPS_PER_PART + 1);
+  const leg = all.slice(from, from + STOPS_PER_PART + 2); // each part begins where the last one ended
+  const start = leg[0], via = leg.slice(1, -1);
   if (mode === 'ride' && !atStart) via.unshift(start);
   return (
-    `https://www.google.com/maps/dir/?api=1&travelmode=driving` +
+    `https://www.google.com/maps/dir/?api=1&travelmode=driving&avoid=highways` +
     (mode === 'ride' ? '&dir_action=navigate' : `&origin=${ll(start)}`) +
-    `&destination=${ll(r.coords[r.coords.length - 1])}` +
-    `&waypoints=${encodeURIComponent(via.map(ll).join('|'))}`
+    `&destination=${ll(leg[leg.length - 1])}` +
+    (via.length ? `&waypoints=${encodeURIComponent(via.map(ll).join('|'))}` : '')
   );
 }
 
-export function openInGoogleMaps(r: PlannedRoute, mode: 'ride' | 'preview', atStart = false) {
-  Linking.openURL(googleMapsUrl(r, mode, atStart));
+export function openInGoogleMaps(r: PlannedRoute, mode: 'ride' | 'preview', part = 0, atStart = false) {
+  Linking.openURL(googleMapsUrl(r, mode, part, atStart));
 }
 
 export function toGpx(r: PlannedRoute, name: string): string {

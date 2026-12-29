@@ -1,17 +1,20 @@
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, Switch, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import MapsButtons from '../components/MapsButtons';
 import PlaceSearch from '../components/PlaceSearch';
 import RouteMap from '../components/RouteMap';
 import RouteStatsLine from '../components/RouteStatsLine';
-import { downloadGpx, fmtMiles, fmtTime, openInGoogleMaps } from '../export';
+import { fmtMiles, fmtTime } from '../export';
 import { planRoute } from '../routing/brouter';
+import { addPins } from '../routing/local';
 import { compass, LoopCandidate, LoopTarget, loopProblem, suggestLoops } from '../routing/loops';
-import { addRoute, uid } from '../storage';
+import { addRoute, getRoutes, uid } from '../storage';
 import { PlannedRoute, SavedRoute, Waypoint } from '../types';
 import { Button, colors, s } from '../ui';
 
 const ROUGH_LOCATION_M = 150; // GPS is usually within 50 m; more than this can be the wrong road
-const LOOP_COLORS = ['#e8590c', '#1c7ed6', '#7048e8'];
+const LOOP_COLORS = ['#e8590c', '#1c7ed6', '#7048e8', '#2b8a3e', '#c2255c', '#5c3d2e'];
+const toNumber = (s: string) => Number(s.trim().replace(',', '.'));
 type Mode = 'loop' | 'p2p';
 
 function Segmented<T extends string>({ value, options, onChange }: { value: T; options: [T, string][]; onChange: (v: T) => void }) {
@@ -23,24 +26,6 @@ function Segmented<T extends string>({ value, options, onChange }: { value: T; o
         </Pressable>
       ))}
     </View>
-  );
-}
-
-/** atStart: the route was just planned from the phone's own location, so the rider is already there. */
-function MapsButtons({ route, name, atStart = false }: { route: PlannedRoute; name: string; atStart?: boolean }) {
-  return (
-    <>
-      <Button title="Ride with Google Maps" kind="secondary" onPress={() => openInGoogleMaps(route, 'ride', atStart)} />
-      <Text style={s.muted}>
-        {atStart
-          ? 'Spoken directions around the route, starting from where you are.'
-          : "Spoken directions from where you are now: first to the route's start, then along it."}
-      </Text>
-      <View style={s.row}>
-        <Button title="Preview in Google Maps" kind="secondary" onPress={() => openInGoogleMaps(route, 'preview')} style={{ flex: 1 }} />
-        <Button title="GPX" kind="secondary" onPress={() => downloadGpx(route, name || 'route')} />
-      </View>
-    </>
   );
 }
 
@@ -80,6 +65,7 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
   const [maxMiles, setMaxMiles] = useState('70');
   const [loops, setLoops] = useState<LoopCandidate[]>([]);
   const [sel, setSel] = useState(0);
+  const [hid, setHid] = useState(false);
   const [notice, setNotice] = useState('');
 
   // Point-to-point mode
@@ -99,24 +85,28 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
     if (!start) return;
     let target: LoopTarget;
     if (targetKind === 'minutes') {
-      if (!(Number(hours) > 0)) return setErr('Enter how long you want to ride.');
-      target = { kind: 'minutes', value: Number(hours) * 60 };
+      if (!(toNumber(hours) > 0)) return setErr('Enter how long you want to ride.');
+      target = { kind: 'minutes', value: toNumber(hours) * 60 };
     } else {
-      const a = Number(minMiles), b = Number(maxMiles);
+      const a = toNumber(minMiles), b = toNumber(maxMiles);
       if (!(a > 0 && b > 0)) return setErr('Enter the fewest and most miles you want to ride.');
       target = { kind: 'miles', min: Math.min(a, b), max: Math.max(a, b) };
     }
     setErr(''); setLoops([]);
     try {
-      const res = await suggestLoops(start, target, setBusy);
-      if (!res.length) setErr('No loops found from here — try a different start or length.');
+      const saved = (await getRoutes()).map((r) => r.coords);
+      const { loops: res, hidSaved } = await suggestLoops(start, target, setBusy, 6, saved);
+      setHid(hidSaved);
+      if (!res.length) setErr('No new loops found from here. Try a different start or length.');
       const problem = res.length ? loopProblem(res[0], target) : null;
       setNotice(
         problem === 'backtracks'
           ? "We couldn't find a true loop of about that length from here, so this ride comes back partly on the same roads. Where roads are few, a longer ride often works better."
           : problem === 'length'
             ? `We couldn't find a true loop of about that length from here. The closest one is ${fmtMiles(res[0].distanceM)}, about ${fmtTime(res[0].timeS)}.`
-            : '');
+            : problem === 'busy'
+              ? `We couldn't find a loop here that's at least 90% on roads of 40 mph or less with one lane each way. These are the calmest we found.`
+              : '');
       setLoops(res); setSel(0);
     } catch (e: any) {
       setErr(e.message);
@@ -127,7 +117,7 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
 
   const doRoute = async () => {
     setBusy('Routing…'); setErr('');
-    try { setRoute(await planRoute(waypoints, roundTrip)); } catch (e: any) { setErr(e.message); } finally { setBusy(''); }
+    try { setRoute(addPins(await planRoute(waypoints, roundTrip))); } catch (e: any) { setErr(e.message); } finally { setBusy(''); }
   };
 
   const selected = loops[sel];
@@ -160,7 +150,7 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
       <Text style={{ fontWeight: '700' }}>How long?</Text>
       <View style={s.row}>
         {targetKind === 'minutes' ? (
-          <TextInput style={[s.input, { width: 80 }]} value={hours} onChangeText={setHours} keyboardType="numeric" accessibilityLabel="Hours" />
+          <TextInput style={[s.input, { width: 80 }]} value={hours} onChangeText={setHours} keyboardType="decimal-pad" accessibilityLabel="Hours" />
         ) : (
           <>
             <TextInput style={[s.input, { width: 56 }]} value={minMiles} onChangeText={setMinMiles} keyboardType="numeric" accessibilityLabel="Fewest miles" />
@@ -187,6 +177,12 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
           <RouteStatsLine stats={l.stats} />
         </Pressable>
       ))}
+      {loops.length > 0 && (
+        <Text style={s.muted}>
+          {hid ? "Rides you've already saved are left out. " : ''}
+          Not every road's speed limit is on record. Where it's missing, we go by the type of road.
+        </Text>
+      )}
       {selected && <SaveBox route={selected} defaultName={`${startName} ${compass(selected.bearing)} loop (${fmtMiles(selected.distanceM)})`} onSaved={onSaved} />}
     </>
   );

@@ -44,9 +44,9 @@ Check what's installed, and install only what's missing:
 
 A ride planner for leisure motorcycle riders (originally built for a family in northern New Jersey):
 
-- **Day ride (loop):** pick a start point and a time or distance, and it suggests 3 loops on pleasant roads (single lane each way, low traffic, scenic, curvy), avoiding highways and highway-like roads.
+- **Day ride (loop):** pick a start point and a time or distance, and it suggests up to 6 loops on pleasant roads (single lane each way, low traffic, scenic, curvy), avoiding highways and highway-like roads.
 - **Point to point:** route through chosen stops using the same road preferences.
-- **Navigate:** "Ride with Google Maps" starts Google's turn-by-turn directions from where the phone is, going to the route's start first; "Preview in Google Maps" shows just the route (8 points along the route keep Google on our roads; Google caps links at about 9 stops) or a GPX download for apps like OsmAnd that follow a track exactly.
+- **Navigate:** "Ride with Google Maps" starts Google's turn-by-turn directions from where the phone is, going to the route's start first; "Preview in Google Maps" shows just the route (split into parts, see Routing) or a GPX download for apps like OsmAnd that follow a track exactly.
 - **My Rides:** save routes, log rides (date, duration, 1–5 star rating, notes), and sort by most recent, best rated or shortest.
 
 ## Project layout
@@ -85,7 +85,9 @@ routing-server/               ← optional local BRouter server (needs Java 17+)
   - Many roads in OpenStreetMap have no `lanes` tag. The profile *assumes* main roads in built-up areas are multi-lane unless tagged as one lane each way. (This is how it avoids roads like E Hanover Ave and NJ Rt 10.)
   - **After editing the .brf, run `npm run sync-profile` in `mobile/`.** That regenerates `src/routing/profile.ts`, the copy the app uploads to the public server. Then rebuild the road tiles (above), which is what the app mostly uses. Restart the local routing server too, if it's running.
   - Profile language reference: https://github.com/abrensch/brouter/blob/master/docs/developers/profile_developers_guide.md
-- **Loops** (`loops.ts`): 8 candidate loops (start → two turn points 60° apart → start) are routed, resized toward the target length, cleaned of dead-end spurs, then scored on: back-road share, profile cost (scenery and traffic), curviness, overlap (penalized), and length error. Up to 3 distinct true loops are returned (at most ~20% of the ride on roads used twice, length within 35% of the requested hours, or inside the requested mile range). If there are fewer than 3, 8 more in-between directions are tried. If none qualifies, one closest match is returned and the screen says what's wrong with it (`loopProblem`).
+- **Her rules for a ride:** at least 90% on roads of **40 mph or less with one lane each way** (`MIN_CALM`, shown as `calmShare`), true loops, 6 choices, and nothing she has already saved. Many roads have no recorded limit; those are judged by road type (`kind()` in `ExtractRoads.java`).
+- **Loops** (`loops.ts`): loop shapes in up to 16 directions (start → two turn points → start) are routed, resized toward the target length, cleaned of dead-end spurs and scored. A true loop has at most ~20% on roads used twice and is within 20% of the requested hours (35% from the server) or inside the mile range. If none qualifies, the closest alternatives are shown and the screen says what's wrong (`loopProblem`).
+- **Google Maps takes the fastest road between stops**, so a calm loop with too few stops turns into a highway ride. `addPins` (`local.ts`) predicts where Google would leave our route and puts stops there. Google allows about 9 per link, so longer rides are split into parts (`parts.ts`, `MapsButtons.tsx`).
 - **Be gentle with the public server.** Outside our area, each loop search makes about 15–40 requests. It's a free volunteer service and it throttles (HTTP 403) when hammered, so don't run loop searches in tight automated test loops against it.
 
 ## Working on the code

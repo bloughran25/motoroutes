@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
-import { downloadGpx, fmtMiles, fmtTime, openInGoogleMaps } from '../export';
+import { downloadGpx, fmtMiles, fmtTime } from '../export';
 import { addRide, deleteRoute, getRides, getRoutes, uid } from '../storage';
 import RouteStatsLine from '../components/RouteStatsLine';
 import { RideLog, SavedRoute } from '../types';
@@ -97,8 +97,7 @@ export default function RidesScreen({ onOpen }: { onOpen: (r: SavedRoute) => voi
             </Text>
             <RouteStatsLine stats={r.stats} />
             <View style={[s.row, { flexWrap: 'wrap' }]}>
-              <Button title="View" kind="secondary" onPress={() => onOpen(r)} />
-              <Button title="Google Maps" kind="secondary" onPress={() => openInGoogleMaps(r, 'ride')} />
+              <Button title="View & ride" kind="secondary" onPress={() => onOpen(r)} />
               <Button title="GPX" kind="secondary" onPress={() => downloadGpx(r, r.name)} />
               <Button title={logging === r.id ? 'Cancel' : 'Log a ride'} onPress={() => setLogging(logging === r.id ? null : r.id)} />
               <Button title="Delete" kind="danger" onPress={async () => { await deleteRoute(r.id); refresh(); }} />

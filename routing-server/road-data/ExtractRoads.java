@@ -9,8 +9,9 @@ import java.util.*;
 /**
  * Dumps every car-legal road in a bounding box from BRouter .rd5 files, with the cost our
  * routing profile gives it, as text for pack.py. Coordinates are BRouter ints: (deg+180)*1e6.
+ * Highways we never ride are included (cost 1000) so the app can predict where Google Maps would go.
  *   N x y nodecost
- *   E ax ay bx by costForward costReverse kind kmh gx,gy;gx,gy...   (cost 0 = not allowed; kind 0 other, 1 back road, 2 busy road)
+ *   E ax ay bx by costForward costReverse kind kmh gx,gy;gx,gy...   (cost 0 = not allowed; kind: see kind())
  *   R x y positive fromx fromy tox toy                          (turn restriction at node x y)
  */
 public class ExtractRoads {
@@ -22,12 +23,23 @@ public class ExtractRoads {
     return e > s ? Integer.parseInt(tags.substring(s, e)) : 0;
   }
 
+  /** Bits 0-1: 0 other, 1 back road, 2 busy road, 3 highway we never ride. +8 limit over 40 mph, +16 multi-lane, +32 limit not recorded. */
   static int kind(String tags) {
     double lanes = num(tags, " lanes");
-    boolean multi = lanes >= 3 || (tags.contains("oneway=yes") && lanes >= 2);
-    if (multi || tags.matches(".* highway=(primary|trunk|motorway).*")) return 2;
-    return tags.matches(".* highway=(tertiary|unclassified|secondary).*") ? 1 : 0;
+    boolean arterial = tags.matches(".* highway=(primary|secondary).*");
+    double limit = num(tags, " maxspeed"), town = num(tags, " estimated_town_class");
+    // No lanes tag on a main road in town, or a fast one: assume more than one lane each way (as the profile does).
+    boolean multi = lanes >= 3 || (tags.contains("oneway=yes") && lanes >= 2) || (arterial && lanes == 0 && (town > 1 || limit > 40 * KMH));
+    // The data stores 35 and 40 mph as "60", 45 mph as "70". Untagged main highways are usually faster than 40.
+    boolean fast = limit > 40 * KMH || (limit == 0 && tags.matches(".* highway=(primary|trunk|motorway).*"));
+    int k = isHighway(tags) ? 3 : tags.contains(" highway=primary") || lanes >= 3 || multi && lanes > 0 ? 2
+      : tags.matches(".* highway=(tertiary|unclassified|secondary).*") ? 1 : 0;
+    return k | (fast ? 8 : 0) | (multi ? 16 : 0) | (limit == 0 ? 32 : 0);
   }
+
+  static final double KMH = 1.609;
+
+  static boolean isHighway(String tags) { return tags.matches(".* highway=(motorway|trunk).*"); }
 
   /** Realistic travel speed: a bit under the limit, or a guess from the road type when it isn't tagged. */
   static long kmh(String tags) {
@@ -68,7 +80,7 @@ public class ExtractRoads {
         int x0 = (lon + 180) * 1000000 + cx * cell + cell / 2, y0 = (lat + 90) * 1000000 + cy * cell + cell / 2;
         double dx = x0 / 1e6 - 180, dy = y0 / 1e6 - 90;
         if (dx < w || dx > e || dy < s || dy > n) continue;
-        MicroCache mc = f.createMicroCache(x0, y0, buffers, way, null, null);
+        MicroCache mc = f.createMicroCache(x0, y0, buffers, null, null, null);
         for (int i = 0; i < mc.getSize(); i++) {
           long id = mc.getIdForIndex(i);
           if (!mc.getAndClear(id)) continue;
@@ -111,7 +123,12 @@ public class ExtractRoads {
       float cr = way.getCostfactor();
       if (cf >= 9999) cf = 0;
       if (cr >= 9999) cr = 0;
-      if (cf == 0 && cr == 0) continue;
+      if (cf == 0 && cr == 0) {
+        if (!isHighway(tags) || tags.matches(".* (access|motor_vehicle|motorcar)=(no|private).*")) continue;
+        boolean oneway = tags.contains(" oneway=yes") || (tags.contains(" highway=motorway") && !tags.contains(" oneway="));
+        cf = tags.contains(" oneway=-1") ? 0 : 1000;
+        cr = oneway ? 0 : 1000;
+      }
       StringBuilder g = new StringBuilder();
       if (geometry != null) {
         OsmNode to = new OsmNode(x, y);

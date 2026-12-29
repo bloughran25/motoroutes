@@ -11,18 +11,29 @@ const TILE = 0.25; // degrees
 const TURN_COST = 30; // metres-equivalent for a 90° turn, same as the profile
 const MIN_COST = 0.7; // cheapest possible road, keeps the A* estimate honest
 const REUSE_PENALTY = 6; // round trips: how much worse a road gets once it's been ridden
+const FAST = 8, MULTI = 16, UNKNOWN_LIMIT = 32; // edge flags, see road-data/pack.py
+const HIGHWAY = 3; // kind we never ride, only used to predict Google Maps
+// The ride should be at least 90% on roads of 40 mph or less with one lane each way.
+const FAST_PENALTY = 2.5, MULTI_PENALTY = 3;
+const AVOID_HIGHWAY = 3; // we ask Google to avoid highways; it mostly, not always, does
+const MAX_MPS = 32; // faster than any road, keeps the fastest-route estimate honest
 const BLOCKED = 1e6; // node cost of a locked gate etc.
 const MIN_NETWORK = 200; // junctions
 const MAX_SNAP_M = 3000; // a start further than this from any road is a mistake
 const SIGNAL_S = 20, STOP_S = 7; // typical delay in seconds
 
+const delay = (nodeCost: number) => (nodeCost >= 200 ? SIGNAL_S : nodeCost >= 30 ? STOP_S : 0);
+
 /** Road network that grows as tiles are loaded. Half-edge h = 2*edge (a→b) or 2*edge+1 (b→a). */
 class Graph {
   x: number[] = []; y: number[] = []; nodeCost: number[] = []; head: number[] = [];
   target: number[] = []; next: number[] = []; cost: number[] = []; heading: number[] = [];
-  len: number[] = []; sec: number[] = []; kind: number[] = []; geom: number[][] = []; // geom = inner points, x,y pairs
+  len: number[] = []; sec: number[] = []; kind: number[] = []; flags: number[] = []; geom: number[][] = [];
+  legal: boolean[] = []; // half-edges any car may use, including highways we won't ride
+   // geom = inner points, x,y pairs
   turns = new Map<number, [number, number][]>(); // junction → forbidden [from neighbour, to neighbour]
   private ids = new Map<number, number>();
+  private halves = new Map<number, [number, number]>(); // split edge → its two parts
   private main: Uint8Array | null = null;
   private loopy: Uint8Array | null = null;
 
@@ -39,9 +50,12 @@ class Graph {
     return i;
   }
 
-  edge(a: number, b: number, kind: number, len: number, sec: number, cf: number, cr: number, g: number[]) {
+  edge(a: number, b: number, flags: number, len: number, sec: number, cf: number, cr: number, g: number[]) {
     const h = this.target.length;
-    this.len.push(len); this.sec.push(sec); this.kind.push(kind); this.geom.push(g);
+    this.len.push(len); this.sec.push(sec); this.kind.push(flags & 3); this.flags.push(flags); this.geom.push(g);
+    this.legal.push(cf > 0, cr > 0);
+    const k = (flags & 3) === HIGHWAY ? 0 : (flags & FAST ? FAST_PENALTY : 1) * (flags & MULTI ? MULTI_PENALTY : 1);
+    cf *= k; cr *= k;
     const n = g.length;
     this.half(a, b, cf, n ? g[0] : this.x[b], n ? g[1] : this.y[b]);
     this.half(b, a, cr, n ? g[n - 2] : this.x[a], n ? g[n - 1] : this.y[a]);
@@ -150,22 +164,44 @@ class Graph {
     if (be < 0) throw new Error('No road found near that spot. Try a different start.');
     const a = this.target[2 * be + 1], b = this.target[2 * be];
     for (const n of [a, b]) if (this.dist(this.x[n], this.y[n], bx, by) < 15) return n;
-    // Split the road at the closest spot.
+    return this.split(be, bi, bx, by);
+  }
+
+  /** Splits edge be at (bx, by), which lies after its bi-th coordinate pair. Returns the new node. */
+  split(be: number, bi: number, bx: number, by: number): number {
+    const a = this.target[2 * be + 1], b = this.target[2 * be];
     const g = this.points(2 * be), g1 = g.slice(2, bi + 2), g2 = g.slice(bi + 2, -2);
     const along = (q: number[]) => { let s = 0; for (let i = 0; i + 3 < q.length; i += 2) s += this.dist(q[i], q[i + 1], q[i + 2], q[i + 3]); return s; };
     const d1 = along([g[0], g[1], ...g1, bx, by]), f = d1 / (d1 + along([bx, by, ...g2, g[g.length - 2], g[g.length - 1]]));
-    const m = this.node(bx, by, 0), L = this.len[be], T = this.sec[be], cf = this.cost[2 * be], cr = this.cost[2 * be + 1];
-    this.cost[2 * be] = this.cost[2 * be + 1] = 0;
-    this.edge(a, m, this.kind[be], L * f, T * f, cf, cr, g1);
-    this.edge(m, b, this.kind[be], L * (1 - f), T * (1 - f), cf, cr, g2);
+    const m = this.node(bx, by, 0), L = this.len[be], T = this.sec[be], fl = this.flags[be], old = [2 * be, 2 * be + 1];
+    const [cf, cr] = old.map((h) => this.cost[h]), [lf, lr] = old.map((h) => this.legal[h]);
+    for (const h of old) { this.cost[h] = 0; this.legal[h] = false; }
+    // Costs already include the penalties, so put them back exactly as they were.
+    const parts = [this.edge(a, m, fl, L * f, T * f, 1, 1, g1), this.edge(m, b, fl, L * (1 - f), T * (1 - f), 1, 1, g2)];
+    this.halves.set(be, [parts[0] >> 1, parts[1] >> 1]);
+    for (const h of parts) {
+      this.cost[h] = cf; this.cost[h + 1] = cr; this.legal[h] = lf; this.legal[h + 1] = lr;
+    }
     for (const [v, far] of [[a, b], [b, a]]) {
       for (const t of this.turns.get(v) ?? []) { if (t[0] === far) t[0] = m; if (t[1] === far) t[1] = m; }
     }
     return m;
   }
 
-  /** Cheapest path as half-edges (A* over half-edges, so turn restrictions and turn costs work). */
-  path(from: number, to: number, used: Set<number>): number[] | null {
+  /** Half-edges that make up h today, if it has been split since a route was found. */
+  current(h: number): number[] {
+    const parts = this.halves.get(h >> 1);
+    if (!parts) return [h];
+    const d = h & 1, [p, q] = parts.map((e) => this.current(2 * e + d));
+    return d ? [...q, ...p] : [...p, ...q];
+  }
+
+  /**
+   * Cheapest path as half-edges. With `fastest`, the quickest way for any car, highways included:
+   * our prediction of what Google Maps would do.
+   * (A* over half-edges, so turn restrictions and turn costs work.)
+   */
+  path(from: number, to: number, used: Set<number>, fastest = false): number[] | null {
     if (from === to) return [];
     const N = this.target.length, g = new Float64Array(N).fill(Infinity), prev = new Int32Array(N).fill(-1), done = new Uint8Array(N);
     const tx = this.x[to], ty = this.y[to];
@@ -190,12 +226,12 @@ class Graph {
       return top;
     };
     const relax = (h: number, base: number, via: number) => {
-      const c = this.cost[h]; if (!c || done[h]) return;
-      const d = base + this.len[h >> 1] * c * (used.has(h >> 1) ? REUSE_PENALTY : 1);
+      if (done[h] || (fastest ? !this.legal[h] : !this.cost[h])) return;
+      const d = base + (fastest ? this.sec[h >> 1] * (this.kind[h >> 1] === HIGHWAY ? AVOID_HIGHWAY : 1) : this.len[h >> 1] * this.cost[h] * (used.has(h >> 1) ? REUSE_PENALTY : 1));
       if (d >= g[h]) return;
       g[h] = d; prev[h] = via;
       const t = this.target[h];
-      push(h, d + MIN_COST * this.dist(this.x[t], this.y[t], tx, ty));
+      push(h, d + (fastest ? 1 / MAX_MPS : MIN_COST) * this.dist(this.x[t], this.y[t], tx, ty));
     };
     for (let h = this.head[from]; h >= 0; h = this.next[h]) relax(h, 0, -1);
     while (heapH.length) {
@@ -214,7 +250,8 @@ class Graph {
         if (o === (h ^ 1)) continue; // no U-turns
         if (bans && bans.some((b) => b[0] === src && b[1] === this.target[o])) continue;
         // `back` points the way we came, so going straight on means the angle between them is 180°.
-        relax(o, g[h] + this.nodeCost[v] + TURN_COST * (1 + Math.cos(this.heading[o] - back)), h);
+        const turn = 1 + Math.cos(this.heading[o] - back);
+        relax(o, g[h] + (fastest ? delay(this.nodeCost[v]) + 4 * turn : this.nodeCost[v] + TURN_COST * turn), h);
       }
     }
     return null;
@@ -246,7 +283,7 @@ function addTile(gr: Graph, name: string, d: Uint8Array) {
   let i = 0;
   const v = () => { let r = 0, m = 1, b; do { b = d[i++]; r += (b & 127) * m; m *= 128; } while (b & 128); return r; };
   const z = () => { const n = v(); return n % 2 ? -(n + 1) / 2 : n / 2; };
-  if (v() !== 1) throw new Error('Road data is newer than this app. Please reload the page.');
+  if (v() !== 2) throw new Error('Road data is newer than this app. Please reload the page.');
   let [x, y] = name.split('_').map((n) => Number(n) * TILE * 1e6);
   const ids: number[] = [];
   for (let n = v(); n > 0; n--) { x += z(); y += z(); ids.push(gr.node(x, y, v() * 10)); }
@@ -257,7 +294,7 @@ function addTile(gr: Graph, name: string, d: Uint8Array) {
     const g: number[] = [];
     let gx = Math.round(gr.x[ids[a]] / 10), gy = Math.round(gr.y[ids[a]] / 10);
     for (let k = v(); k > 0; k--) { gx += z(); gy += z(); g.push(gx * 10, gy * 10); }
-    gr.edge(ids[a], ids[b], flags & 3, len, sec, cf, cr, g);
+    gr.edge(ids[a], ids[b], (flags & 3) | (flags & ~7), len, sec, cf, cr, g);
   }
   for (let n = v(); n > 0; n--) {
     const at = ids[v()], from = ids[v()], to = ids[v()];
@@ -315,20 +352,80 @@ export async function planLocal(waypoints: Waypoint[], roundTrip: boolean): Prom
     if (roundTrip) leg.forEach((h) => used.add(h >> 1));
   }
   const coords: LatLng[] = [gr.at(nodes[0])];
-  let distanceM = 0, timeS = 0, cost = 0, back = 0, big = 0;
+  let distanceM = 0, timeS = 0, cost = 0, back = 0, big = 0, calm = 0, unknown = 0;
   for (const h of route) {
     const e = h >> 1, p = gr.points(h), nc = gr.nodeCost[gr.target[h]];
     for (let i = 2; i < p.length; i += 2) coords.push({ lat: p[i + 1] / 1e6 - 90, lng: p[i] / 1e6 - 180 });
-    distanceM += gr.len[e]; timeS += gr.sec[e] + (nc >= 200 ? SIGNAL_S : nc >= 30 ? STOP_S : 0);
+    distanceM += gr.len[e]; timeS += gr.sec[e] + delay(nc);
     cost += gr.len[e] * gr.cost[h] + nc;
+    if (!(gr.flags[e] & (FAST | MULTI))) calm += gr.len[e];
+    if (gr.flags[e] & UNKNOWN_LIMIT) unknown += gr.len[e];
     if (gr.kind[e] === 1) back += gr.len[e]; else if (gr.kind[e] === 2) big += gr.len[e];
   }
   const total = Math.max(1, distanceM);
-  return {
+  const plan: PlannedRoute = {
     waypoints, roundTrip, coords, distanceM, timeS,
     stats: {
-      backRoadShare: back / total, bigRoadShare: big / total, avgCost: cost / total,
+      backRoadShare: back / total, bigRoadShare: big / total, calmShare: calm / total, unknownLimitShare: unknown / total, avgCost: cost / total,
       curvinessDegPerMi: curviness(coords), overlap: overlap(coords),
     },
   };
+  routeOf.set(coords, { gr, from: nodes[0], route });
+  return plan;
+}
+
+// Keyed by the coords array, which survives copying a plan with {...plan}.
+const routeOf = new WeakMap<LatLng[], { gr: Graph; from: number; route: number[] }>();
+
+/**
+ * Google Maps takes the fastest road between the stops we give it. Predict where it would leave our
+ * route, and put stops in the biggest gaps until it follows us or we run out of stops.
+ */
+export function addPins(plan: PlannedRoute, maxPins = 26): PlannedRoute {
+  const r = routeOf.get(plan.coords);
+  if (!r) return plan;
+  const { gr } = r;
+  // Break long roads in half first, so there's always somewhere to put a stop on them.
+  const route: number[] = [];
+  for (const h of r.route.flatMap((q) => gr.current(q))) {
+    const e = h >> 1;
+    if (!gr.cost[h] || gr.len[e] < 500) { route.push(h); continue; }
+    const p = gr.points(2 * e), half = gr.len[e] / 2;
+    let s = 0, i = 0;
+    while (i + 5 < p.length && s + gr.dist(p[i], p[i + 1], p[i + 2], p[i + 3]) < half) { s += gr.dist(p[i], p[i + 1], p[i + 2], p[i + 3]); i += 2; }
+    const d = gr.dist(p[i], p[i + 1], p[i + 2], p[i + 3]), t = d ? Math.max(0, Math.min(1, (half - s) / d)) : 0;
+    gr.split(e, i, Math.round(p[i] + (p[i + 2] - p[i]) * t), Math.round(p[i + 1] + (p[i + 3] - p[i + 1]) * t));
+    route.push(...gr.current(h));
+  }
+  const K = route.length, node = (i: number) => (i ? gr.target[route[i - 1]] : r.from), len = (i: number) => gr.len[route[i] >> 1];
+  const follow = (i: number, j: number) => new Set((gr.path(node(i), node(j), new Set(), true) ?? []));
+  const covered = (legs: { i: number; j: number; by: Set<number> }[]) => {
+    const ok = new Uint8Array(K);
+    for (const l of legs) for (let k = l.i; k < l.j; k++) if (l.by.has(route[k])) ok[k] = 1;
+    return ok;
+  };
+  const leg = (i: number, j: number) => ({ i, j, by: follow(i, j) });
+  let legs = [leg(0, K)];
+  for (;;) {
+    const ok = covered(legs), stops = new Set(legs.map((l) => l.i));
+    // The longest stretch Google would skip.
+    let gap = 0, ga = -1, gb = -1;
+    for (let k = 0, a = 0, s = 0; k <= K; k++) {
+      const skipped = k < K && !ok[k];
+      if (s && (!skipped || stops.has(k))) {
+        if (s > gap && k - a > 1) { gap = s; ga = a; gb = k; }
+        s = 0;
+      }
+      if (skipped) { if (!s) a = k; s += len(k); }
+    }
+    if (gap < 250 || legs.length > maxPins) {
+      let sum = 0, good = 0;
+      for (let k = 0; k < K; k++) { sum += len(k); if (ok[k]) good += len(k); }
+      return { ...plan, pins: legs.slice(1).map((l) => gr.at(node(l.i))), pinShare: good / Math.max(1, sum) };
+    }
+    let m = ga, s = 0;
+    while (m < gb - 1 && s < gap / 2) s += len(m++);
+    m = Math.max(ga + 1, m);
+    legs = legs.flatMap((l) => (l.i < m && m < l.j ? [leg(l.i, m), leg(m, l.j)] : [l]));
+  }
 }
