@@ -98,7 +98,7 @@ export default function RidesScreen({ onOpen }: { onOpen: (r: SavedRoute) => voi
             <RouteStatsLine stats={r.stats} />
             <View style={[s.row, { flexWrap: 'wrap' }]}>
               <Button title="View" kind="secondary" onPress={() => onOpen(r)} />
-              <Button title="Google Maps" kind="secondary" onPress={() => openInGoogleMaps(r)} />
+              <Button title="Google Maps" kind="secondary" onPress={() => openInGoogleMaps(r, 'ride')} />
               <Button title="GPX" kind="secondary" onPress={() => downloadGpx(r, r.name)} />
               <Button title={logging === r.id ? 'Cancel' : 'Log a ride'} onPress={() => setLogging(logging === r.id ? null : r.id)} />
               <Button title="Delete" kind="danger" onPress={async () => { await deleteRoute(r.id); refresh(); }} />

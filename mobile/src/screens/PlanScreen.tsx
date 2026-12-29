@@ -26,15 +26,30 @@ function Segmented<T extends string>({ value, options, onChange }: { value: T; o
   );
 }
 
+/** atStart: the route was just planned from the phone's own location, so the rider is already there. */
+function MapsButtons({ route, name, atStart = false }: { route: PlannedRoute; name: string; atStart?: boolean }) {
+  return (
+    <>
+      <Button title="Ride with Google Maps" kind="secondary" onPress={() => openInGoogleMaps(route, 'ride', atStart)} />
+      <Text style={s.muted}>
+        {atStart
+          ? 'Spoken directions around the route, starting from where you are.'
+          : "Spoken directions from where you are now: first to the route's start, then along it."}
+      </Text>
+      <View style={s.row}>
+        <Button title="Preview in Google Maps" kind="secondary" onPress={() => openInGoogleMaps(route, 'preview')} style={{ flex: 1 }} />
+        <Button title="GPX" kind="secondary" onPress={() => downloadGpx(route, name || 'route')} />
+      </View>
+    </>
+  );
+}
+
 function SaveBox({ route, defaultName, onSaved }: { route: PlannedRoute; defaultName: string; onSaved: () => void }) {
   const [name, setName] = useState(defaultName);
   useEffect(() => setName(defaultName), [defaultName]);
   return (
     <View style={{ gap: 8 }}>
-      <View style={s.row}>
-        <Button title="Ride with Google Maps" kind="secondary" onPress={() => openInGoogleMaps(route)} style={{ flex: 1 }} />
-        <Button title="GPX" kind="secondary" onPress={() => downloadGpx(route, name || 'route')} />
-      </View>
+      <MapsButtons route={route} name={name} atStart={route.waypoints[0]?.label === 'My location'} />
       <TextInput style={s.input} placeholder="Name this route" value={name} onChangeText={setName} />
       <Button
         title="Save route"
@@ -216,10 +231,7 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
       <Text style={{ fontSize: 16, fontWeight: '700' }}>{viewing.name}</Text>
       <Text>{fmtMiles(viewing.distanceM)} · ~{fmtTime(viewing.timeS)}</Text>
       <RouteStatsLine stats={viewing.stats} />
-      <View style={s.row}>
-        <Button title="Ride with Google Maps" kind="secondary" onPress={() => openInGoogleMaps(viewing)} style={{ flex: 1 }} />
-        <Button title="GPX" kind="secondary" onPress={() => downloadGpx(viewing, viewing.name)} />
-      </View>
+      <MapsButtons route={viewing} name={viewing.name} />
       <Button title="Close" kind="secondary" onPress={() => setViewing(null)} />
     </View>
   );

@@ -46,7 +46,7 @@ A ride planner for leisure motorcycle riders (originally built for a family in n
 
 - **Day ride (loop):** pick a start point and a time or distance, and it suggests 3 loops on pleasant roads (single lane each way, low traffic, scenic, curvy), avoiding highways and highway-like roads.
 - **Point to point:** route through chosen stops using the same road preferences.
-- **Navigate:** "Ride with Google Maps" starts Google's turn-by-turn directions (8 points along the route keep Google on our roads; Google caps links at about 9 stops) or a GPX download for apps like OsmAnd that follow a track exactly.
+- **Navigate:** "Ride with Google Maps" starts Google's turn-by-turn directions from where the phone is, going to the route's start first; "Preview in Google Maps" shows just the route (8 points along the route keep Google on our roads; Google caps links at about 9 stops) or a GPX download for apps like OsmAnd that follow a track exactly.
 - **My Rides:** save routes, log rides (date, duration, 1–5 star rating, notes), and sort by most recent, best rated or shortest.
 
 ## Project layout

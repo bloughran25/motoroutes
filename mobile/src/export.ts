@@ -26,23 +26,25 @@ function sampleAlong(coords: LatLng[], n: number): LatLng[] {
 }
 
 /**
- * Google Maps link that starts turn-by-turn directions. Google allows about 9 stops in a link,
- * so we pin the route with points along OUR geometry to keep Google on our roads.
- * No origin: Google only starts navigating when it begins from where the phone is.
+ * Google Maps link. Google allows about 9 stops in a link, so we pin the route with points
+ * along OUR geometry to keep Google on our roads.
+ * - ride: turn-by-turn. Google only navigates from where the phone is, so there's no origin;
+ *   the route's start is the first stop unless the rider is already there.
+ * - preview: just the planned route, beginning at its own start. No live directions.
  */
-export function googleMapsUrl(r: PlannedRoute): string {
-  const via = sampleAlong(r.coords, 8);
-  // Planned from somewhere other than here? Then ride to the start first.
-  if (r.waypoints[0]?.label !== 'My location') via.unshift(r.coords[0]);
+export function googleMapsUrl(r: PlannedRoute, mode: 'ride' | 'preview', atStart = false): string {
+  const start = r.coords[0], via = sampleAlong(r.coords, 8);
+  if (mode === 'ride' && !atStart) via.unshift(start);
   return (
-    `https://www.google.com/maps/dir/?api=1&travelmode=driving&dir_action=navigate` +
+    `https://www.google.com/maps/dir/?api=1&travelmode=driving` +
+    (mode === 'ride' ? '&dir_action=navigate' : `&origin=${ll(start)}`) +
     `&destination=${ll(r.coords[r.coords.length - 1])}` +
     `&waypoints=${encodeURIComponent(via.map(ll).join('|'))}`
   );
 }
 
-export function openInGoogleMaps(r: PlannedRoute) {
-  Linking.openURL(googleMapsUrl(r));
+export function openInGoogleMaps(r: PlannedRoute, mode: 'ride' | 'preview', atStart = false) {
+  Linking.openURL(googleMapsUrl(r, mode, atStart));
 }
 
 export function toGpx(r: PlannedRoute, name: string): string {
