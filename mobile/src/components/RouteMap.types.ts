@@ -1,5 +1,5 @@
 import { StyleProp, ViewStyle } from 'react-native';
-import { LatLng, Waypoint } from '../types';
+import { LatLng, Place, Waypoint } from '../types';
 
 export type MapRoute = { coords: LatLng[]; color: string; selected?: boolean };
 
@@ -11,6 +11,8 @@ export type RouteMapProps = {
   routes?: MapRoute[];
   /** Centre the map here when it changes (e.g. a GPS fix). */
   focus?: LatLng;
+  /** Places to stop, shown as small icons. */
+  places?: Place[];
   onPress?: (p: LatLng) => void;
   onRoutePress?: (index: number) => void;
   style?: StyleProp<ViewStyle>;

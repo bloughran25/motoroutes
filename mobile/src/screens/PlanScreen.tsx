@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, Switch, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import MapsButtons from '../components/MapsButtons';
 import PlaceSearch from '../components/PlaceSearch';
+import PlacesAlong from '../components/PlacesAlong';
 import RouteMap from '../components/RouteMap';
 import RouteStatsLine from '../components/RouteStatsLine';
 import { SavedStartButtons, SaveStart } from '../components/SavedStarts';
@@ -9,8 +10,9 @@ import { fmtMiles, fmtTime } from '../export';
 import { planRoute } from '../routing/brouter';
 import { addPins } from '../routing/local';
 import { compass, LoopCandidate, LoopTarget, loopProblem, suggestLoops } from '../routing/loops';
+import { PLACE_KINDS, usePlaces } from '../places';
 import { addPlace, addRoute, deletePlace, getPlaces, getRoutes, uid } from '../storage';
-import { PlannedRoute, RideShape, SavedPlace, SavedRoute, Waypoint } from '../types';
+import { PlaceKind, PlannedRoute, RideShape, SavedPlace, SavedRoute, Waypoint } from '../types';
 import { Button, colors, s } from '../ui';
 
 const ROUGH_LOCATION_M = 150; // GPS is usually within 50 m; more than this can be the wrong road
@@ -82,6 +84,13 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
   // Viewing a saved route
   const [viewing, setViewing] = useState<SavedRoute | null>(null);
   useEffect(() => { if (initial) setViewing(initial); }, [initial]);
+
+  // Places to stop along whichever ride is showing
+  const shown = viewing ?? (mode === 'loop' ? loops[sel] : route) ?? null;
+  const stops = usePlaces(shown?.coords);
+  const [kinds, setKinds] = useState<PlaceKind[]>(PLACE_KINDS.map((k) => k.kind));
+  const visibleStops = stops.filter((p) => kinds.includes(p.kind));
+  const placesPanel = <PlacesAlong key={shown ? `${shown.coords.length}:${shown.distanceM}` : ''} places={stops} kinds={kinds} onKinds={setKinds} onPick={(p) => setFocus({ lat: p.lat, lng: p.lng })} />;
 
   const pickStart = (w: Waypoint) => { setStart(w); setLoops([]); setViewing(null); setAccuracyM(undefined); };
   const findStart = (w: Waypoint, accuracy?: number) => { pickStart(w); setFocus(w); setAccuracyM(accuracy); };
@@ -208,6 +217,7 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
           Not every road's speed limit is on record. Where it's missing, we go by the type of road.
         </Text>
       )}
+      {selected && placesPanel}
       {selected && <SaveBox route={selected} defaultName={`${startName} ${compass(selected.bearing)} ${shape === 'loop' ? 'loop' : 'out and back'} (${fmtMiles(selected.distanceM)})`} onSaved={onSaved} />}
     </>
   );
@@ -242,6 +252,7 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
         <View style={s.card}>
           <Text style={{ fontSize: 16, fontWeight: '700' }}>{fmtMiles(route.distanceM)} · ~{fmtTime(route.timeS)}</Text>
           <RouteStatsLine stats={route.stats} />
+          {placesPanel}
           <SaveBox route={route} defaultName="" onSaved={onSaved} />
         </View>
       )}
@@ -253,6 +264,7 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
       <Text style={{ fontSize: 16, fontWeight: '700' }}>{viewing.name}</Text>
       <Text>{fmtMiles(viewing.distanceM)} · ~{fmtTime(viewing.timeS)}</Text>
       <RouteStatsLine stats={viewing.stats} />
+      {placesPanel}
       <MapsButtons route={viewing} name={viewing.name} />
       <Button title="Close" kind="secondary" onPress={() => setViewing(null)} />
     </View>
@@ -271,7 +283,7 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
   );
 
   const mapProps = viewing
-    ? { waypoints: viewing.waypoints.slice(0, 1), coords: viewing.coords }
+    ? { waypoints: viewing.waypoints.slice(0, 1), coords: viewing.coords, focus }
     : mode === 'loop'
       ? {
           waypoints: start ? [start] : [],
@@ -280,14 +292,14 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
           onPress: (p: Waypoint) => !loops.length && pickStart(p),
           onRoutePress: setSel,
         }
-      : { waypoints, coords: route?.coords, onPress: (p: Waypoint) => changeWaypoints([...waypoints, p]) };
+      : { waypoints, coords: route?.coords, focus, onPress: (p: Waypoint) => changeWaypoints([...waypoints, p]) };
 
   return (
     // Wide screens: form on the left, map on the right.
     // Phones: map on top (~40% of the screen), form and results scroll underneath.
     <View style={{ flex: 1, flexDirection: wide ? 'row' : 'column' }}>
       {wide && panel}
-      <RouteMap {...mapProps} style={wide ? undefined : { flex: 0, height: Math.round(winH * 0.4), minHeight: 220 }} />
+      <RouteMap {...mapProps} places={visibleStops} style={wide ? undefined : { flex: 0, height: Math.round(winH * 0.4), minHeight: 220 }} />
       {!wide && panel}
     </View>
   );

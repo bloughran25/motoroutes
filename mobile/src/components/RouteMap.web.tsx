@@ -1,7 +1,9 @@
 import 'leaflet/dist/leaflet.css';
+import L from 'leaflet';
 import { useEffect } from 'react';
-import { CircleMarker, MapContainer, Polyline, TileLayer, Tooltip, useMap, useMapEvents } from 'react-leaflet';
+import { CircleMarker, MapContainer, Marker, Polyline, TileLayer, Tooltip, useMap, useMapEvents } from 'react-leaflet';
 import { LatLng } from '../types';
+import { PLACE_KINDS, placeKey } from '../places';
 import { MapRoute, RouteMapProps } from './RouteMap.types';
 
 function ClickHandler({ onPress }: { onPress?: RouteMapProps['onPress'] }) {
@@ -26,7 +28,13 @@ function Focus({ at }: { at?: LatLng }) {
   return null;
 }
 
-export default function RouteMap({ waypoints = [], coords, routes = [], focus, onPress, onRoutePress, style }: RouteMapProps) {
+const placeIcon = (emoji: string) => L.divIcon({
+  className: '', iconSize: [24, 24], iconAnchor: [12, 12],
+  html: `<div style="width:24px;height:24px;border-radius:12px;background:#fff;box-shadow:0 1px 3px #0006;font-size:14px;line-height:24px;text-align:center">${emoji}</div>`,
+});
+const PLACE_ICONS = Object.fromEntries(PLACE_KINDS.map((k) => [k.kind, placeIcon(k.icon)]));
+
+export default function RouteMap({ waypoints = [], coords, routes = [], focus, places = [], onPress, onRoutePress, style }: RouteMapProps) {
   const all: MapRoute[] = coords ? [{ coords, color: '#e8590c', selected: true }] : routes;
   // Draw unselected first so the selected route sits on top.
   const order = all.map((r, i) => ({ r, i })).sort((a, b) => Number(!!a.r.selected) - Number(!!b.r.selected));
@@ -46,6 +54,11 @@ export default function RouteMap({ waypoints = [], coords, routes = [], focus, o
             pathOptions={{ color: r.color, weight: r.selected ? 6 : 4, opacity: r.selected ? 1 : 0.45 }}
             eventHandlers={{ click: (e) => { e.originalEvent.stopPropagation(); onRoutePress?.(i); } }}
           />
+        ))}
+        {places.map((p) => (
+          <Marker key={placeKey(p)} position={[p.lat, p.lng]} icon={PLACE_ICONS[p.kind]}>
+            <Tooltip direction="top" offset={[0, -12]}>{p.name}</Tooltip>
+          </Marker>
         ))}
         {waypoints.map((w, i) => (
           <CircleMarker

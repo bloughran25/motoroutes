@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import MapView, { Marker, Polyline } from 'react-native-maps';
+import { placeKey } from '../places';
 import { LatLng } from '../types';
 import { MapRoute, RouteMapProps } from './RouteMap.types';
 
@@ -7,7 +8,7 @@ import { MapRoute, RouteMapProps } from './RouteMap.types';
 // Web uses RouteMap.web.tsx (Leaflet).
 const toRN = (p: LatLng) => ({ latitude: p.lat, longitude: p.lng });
 
-export default function RouteMap({ waypoints = [], coords, routes = [], focus, onPress, onRoutePress, style }: RouteMapProps) {
+export default function RouteMap({ waypoints = [], coords, routes = [], focus, places = [], onPress, onRoutePress, style }: RouteMapProps) {
   const ref = useRef<MapView>(null);
   const all: MapRoute[] = coords ? [{ coords, color: '#e8590c', selected: true }] : routes;
   const order = all.map((r, i) => ({ r, i })).sort((a, b) => Number(!!a.r.selected) - Number(!!b.r.selected));
@@ -51,6 +52,7 @@ export default function RouteMap({ waypoints = [], coords, routes = [], focus, o
           onPress={() => onRoutePress?.(i)}
         />
       ))}
+      {places.map((p) => <Marker key={placeKey(p)} coordinate={toRN(p)} title={p.name} pinColor="orange" />)}
       {waypoints.map((w, i) => (
         <Marker
           key={`${w.lat},${w.lng},${i}`}
