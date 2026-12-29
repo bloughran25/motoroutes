@@ -13,6 +13,7 @@ export default function RouteStatsLine({ stats }: { stats?: RouteStats }) {
         : `${Math.round(stats.backRoadShare * 100)}% back roads`}
       {' · '}{curvyLabel(stats.curvinessDegPerMi)}
       {stats.calmShare === undefined && stats.bigRoadShare > 0.03 ? ` · ${Math.round(stats.bigRoadShare * 100)}% busy roads` : ''}
+      {(stats.mainRoadShare ?? 0) > 0.01 ? ` · ${Math.round(stats.mainRoadShare! * 100)}% on main roads like Rt 28 and 30` : ''}
       {(stats.highwayM ?? 0) > 170 ? ` · up to ${(stats.highwayM! / 1609.34).toFixed(1)} mi at a time on a main highway` : ''}
       {stats.overlap > 0.05 ? ` · ${Math.min(100, Math.round(stats.overlap * 200))}% on roads used twice` : ''}
     </Text>

@@ -214,7 +214,6 @@ export async function suggestLoops(
       await explore(target, around(16, spread, offset));
     }
   }
-  if (!all.length && !hidSaved && !busy && lastError) throw lastError;
   if (good().length) return { loops: choose(good()), hidSaved };
   // Don't blame the roads (or offer a leftover out-and-back) when the server dropped most options.
   if (busy) throw new Error(SERVER_BUSY);
@@ -230,9 +229,15 @@ export async function suggestLoops(
       await explore(target.kind === 'miles' ? { ...target, min: target.min * k, max: target.max * k } : { ...target, value: target.value * k }, around(8, 60));
     }
   }
+  if (!all.length && !hidSaved && lastError) throw lastError;
   const lengthGap = (c: LoopCandidate) => Math.abs(Math.log(lengthError(c, target)));
-  const wrongLength = problem('length').sort((a, b) => lengthGap(a) - lengthGap(b)).slice(0, 1);
-  return { loops: choose(wrongLength.length ? wrongLength : pickDistinct(allowed(), 1)), hidSaved };
+  const byGap = problem('length').sort((a, b) => lengthGap(a) - lengthGap(b));
+  // The closest in length, plus any about as close; calmest first.
+  const close = byGap.filter((c) => lengthGap(c) <= lengthGap(byGap[0]) + 0.12);
+  if (close.length) {
+    return { loops: choose(close).sort((a, b) => b.stats!.calmShare! - a.stats!.calmShare!).slice(0, 3), hidSaved };
+  }
+  return { loops: choose(pickDistinct(allowed(), 1)), hidSaved };
 }
 
 /**

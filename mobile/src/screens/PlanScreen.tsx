@@ -103,7 +103,7 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
         problem === 'backtracks'
           ? "We couldn't find a true loop of about that length from here, so this ride comes back partly on the same roads. Where roads are few, a longer ride often works better."
           : problem === 'length'
-            ? `We couldn't find a true loop of about that length from here. The closest one is ${fmtMiles(res[0].distanceM)}, about ${fmtTime(res[0].timeS)}.`
+            ? `We couldn't find a true loop of about that length from here. The closest we found: ${fmtMiles(res[0].distanceM)}, about ${fmtTime(res[0].timeS)}.`
             : problem === 'busy'
               ? `We couldn't find a loop here that's at least 90% on roads of 40 mph or less with one lane each way. These are the calmest we found.`
               : '');

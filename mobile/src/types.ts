@@ -15,6 +15,8 @@ export type RouteStats = {
   calmShare?: number;
   /** Share whose speed limit isn't recorded, so calmShare rests on a guess from the road type. */
   unknownLimitShare?: number;
+  /** Share on main roads allowed as an exception (Rt 28 and 30 near Indian Lake). */
+  mainRoadShare?: number;
   /** Longest unbroken stretch on a main highway, in metres. */
   highwayM?: number;
   /** BRouter profile cost per meter: lower = more scenic / less traffic / fewer lights. ~1.0 is ideal. */
