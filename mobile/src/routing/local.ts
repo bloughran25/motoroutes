@@ -26,7 +26,7 @@ export const MAX_HIGHWAY_M = 161;
 // where they gain a climbing lane), at a cost so quieter roads still win. Freeways stay banned. The data has no route numbers, hence an area.
 const MAIN_OK_AREA = { south: 43.4, north: 44.1, west: -74.95, east: -73.9 };
 const MAIN_OK = 128; // flag we add ourselves to those roads, in place of MAIN
-const UNPAVED = 256; // another flag we add: the profile adds 15 to the cost of unpaved roads
+const UNPAVED = 256; // another flag we add, never ridden: the profile adds 15 to the cost of unpaved roads
 const UNPAVED_COST = 15;
 const MAIN_OK_PENALTY = 1.5; // on top of the penalty for being faster than 40 mph
 const MAIN_OK_MPS = 42.5 * 0.44704; // ridden at 40-45 mph, whatever the limit
@@ -74,7 +74,7 @@ class Graph {
     this.len.push(len); this.sec.push(sec); this.kind.push(flags & 3); this.flags.push(flags); this.geom.push(g);
     this.legal.push(cf > 0, cr > 0);
     if (flags & MAIN) this.mainEdges.push(h >> 1);
-    const k = (flags & 3) === HIGHWAY || (flags & MAIN && len > MAX_HIGHWAY_M) ? 0 : (flags & FAST ? FAST_PENALTY : 1) * (flags & MULTI ? MULTI_PENALTY : 1) * (flags & MAIN ? MAIN_PENALTY : 1) * (flags & MAIN_OK ? MAIN_OK_PENALTY : 1);
+    const k = (flags & 3) === HIGHWAY || flags & UNPAVED || (flags & MAIN && len > MAX_HIGHWAY_M) ? 0 : (flags & FAST ? FAST_PENALTY : 1) * (flags & MULTI ? MULTI_PENALTY : 1) * (flags & MAIN ? MAIN_PENALTY : 1) * (flags & MAIN_OK ? MAIN_OK_PENALTY : 1);
     cf *= k; cr *= k;
     const n = g.length;
     this.half(a, b, cf, n ? g[0] : this.x[b], n ? g[1] : this.y[b]);
@@ -166,7 +166,7 @@ class Graph {
       const d = this.dist(this.x[v], this.y[v], px, py);
       if (d >= best) continue;
       let back = 0;
-      for (let h = this.head[v]; h >= 0; h = this.next[h]) if ((this.kind[h >> 1] === 1 || this.flags[h >> 1] & MAIN_OK) && ok[this.target[h]] && !(outback && this.flags[h >> 1] & UNPAVED)) back++;
+      for (let h = this.head[v]; h >= 0; h = this.next[h]) if ((this.kind[h >> 1] === 1 || this.flags[h >> 1] & MAIN_OK) && ok[this.target[h]] && !(this.flags[h >> 1] & UNPAVED)) back++;
       if (back >= (outback ? 1 : 2)) { best = d; bi = v; }
     }
     return bi;

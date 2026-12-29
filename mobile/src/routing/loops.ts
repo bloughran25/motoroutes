@@ -10,7 +10,6 @@ export type LoopCandidate = PlannedRoute & { bearing: number; score: number };
 
 // Overlap counts only the return pass, so 0.1 means about 20% of the ride is on a road used twice.
 const MAX_OVERLAP = 0.1;
-const MAX_UNPAVED_M = 160;
 // Roads wind ~1.35x vs straight lines.
 const ROAD_FACTOR = 1.35;
 // Perimeter of start→A→B→start with A,B at radius r, ±spread degrees: 2r + 2r·sin(spread).
@@ -204,9 +203,7 @@ export async function suggestLoops(
       .sort((a, b) => b.score - a.score)
       .slice(0, count);
   // Main highways are out, full stop: these are never offered, not even as a fallback.
-  // Out-and-back rides can go down any side road, so also keep those off dirt.
-  const allowed = () => all.filter((c) =>
-    (c.stats!.highwayM ?? 0) <= MAX_HIGHWAY_M && (shape === 'loop' || (c.stats!.unpavedM ?? 0) <= MAX_UNPAVED_M));
+  const allowed = () => all.filter((c) => (c.stats!.highwayM ?? 0) <= MAX_HIGHWAY_M);
   const good = () => allowed().filter((c) => loopProblem(c, target, shape) === null);
   const enough = () => pickDistinct(good(), count).length >= count;
 
