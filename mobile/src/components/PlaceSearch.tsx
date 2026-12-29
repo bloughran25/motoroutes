@@ -36,7 +36,7 @@ export default function PlaceSearch({ placeholder, onPick, showLocate }: {
   return (
     <View style={{ gap: 6 }}>
       <View style={s.row}>
-        <TextInput style={[s.input, { flex: 1 }]} placeholder={placeholder} value={q} onChangeText={setQ} onSubmitEditing={search} />
+        <TextInput style={[s.input, { flex: 1, minWidth: 0 }]} placeholder={placeholder} value={q} onChangeText={setQ} onSubmitEditing={search} />
         <Button title="Find" kind="secondary" onPress={search} />
         {showLocate && <Button title="📍" kind="secondary" onPress={locate} />}
       </View>
