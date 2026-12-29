@@ -26,6 +26,7 @@ export const MAX_HIGHWAY_M = 161;
 const MAIN_OK_AREA = { south: 43.4, north: 44.1, west: -74.95, east: -73.9 };
 const MAIN_OK = 128; // flag we add ourselves to those roads, in place of MAIN
 const MAIN_OK_PENALTY = 1.5; // on top of the penalty for being faster than 40 mph
+const MAIN_OK_MPS = 42.5 * 0.44704; // ridden at 40-45 mph, whatever the limit
 const STOP_CLEARANCE_M = 90; // keep Google Maps stops this far from highways, or it may put them on one
 const MAX_MPS = 32; // faster than any road, keeps the fastest-route estimate honest
 const BLOCKED = 1e6; // node cost of a locked gate etc.
@@ -409,7 +410,7 @@ export async function planLocal(waypoints: Waypoint[], roundTrip: boolean): Prom
   for (const h of route) {
     const e = h >> 1, p = gr.points(h), nc = gr.nodeCost[gr.target[h]];
     for (let i = 2; i < p.length; i += 2) coords.push({ lat: p[i + 1] / 1e6 - 90, lng: p[i] / 1e6 - 180 });
-    distanceM += gr.len[e]; timeS += gr.sec[e] + delay(nc);
+    distanceM += gr.len[e]; timeS += rideSeconds(gr, e) + delay(nc);
     cost += gr.len[e] * gr.cost[h] + nc;
     if (!(gr.flags[e] & (FAST | MULTI))) calm += gr.len[e];
     if (gr.flags[e] & MAIN_OK) mainOk += gr.len[e];
@@ -509,3 +510,6 @@ export function addPins(plan: PlannedRoute, maxPins = 26): PlannedRoute {
     legs = legs.flatMap((l) => (l.i < best && best < l.j ? [leg(l.i, best), leg(best, l.j)] : [l]));
   }
 }
+/** Riding time on a road. (Google's likely route is predicted from `sec` alone: other traffic goes faster.) */
+const rideSeconds = (gr: Graph, e: number) =>
+  gr.flags[e] & MAIN_OK && gr.flags[e] & FAST ? gr.len[e] / MAIN_OK_MPS : gr.sec[e];
