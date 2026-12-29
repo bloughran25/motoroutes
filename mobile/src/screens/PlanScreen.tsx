@@ -4,12 +4,13 @@ import MapsButtons from '../components/MapsButtons';
 import PlaceSearch from '../components/PlaceSearch';
 import RouteMap from '../components/RouteMap';
 import RouteStatsLine from '../components/RouteStatsLine';
+import { SavedStartButtons, SaveStart } from '../components/SavedStarts';
 import { fmtMiles, fmtTime } from '../export';
 import { planRoute } from '../routing/brouter';
 import { addPins } from '../routing/local';
 import { compass, LoopCandidate, LoopTarget, loopProblem, suggestLoops } from '../routing/loops';
-import { addRoute, getRoutes, uid } from '../storage';
-import { PlannedRoute, SavedRoute, Waypoint } from '../types';
+import { addPlace, addRoute, deletePlace, getPlaces, getRoutes, uid } from '../storage';
+import { PlannedRoute, SavedPlace, SavedRoute, Waypoint } from '../types';
 import { Button, colors, s } from '../ui';
 
 const ROUGH_LOCATION_M = 150; // GPS is usually within 50 m; more than this can be the wrong road
@@ -53,6 +54,9 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
   const [mode, setMode] = useState<Mode>('loop');
   const [busy, setBusy] = useState('');
   const [err, setErr] = useState('');
+
+  const [places, setPlaces] = useState<SavedPlace[]>([]);
+  useEffect(() => { getPlaces().then(setPlaces).catch(() => {}); }, []);
 
   // Loop mode
   const [start, setStart] = useState<Waypoint | null>(null);
@@ -138,10 +142,21 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
               Your phone only gave a rough location (within about {fmtMiles(accuracyM)}). Tap the map where you really are.
             </Text>
           )}
+          <SaveStart
+            key={`${start.lat},${start.lng}`}
+            start={start}
+            places={places}
+            onAdd={async (name) => {
+              await addPlace({ id: uid(), name, lat: start.lat, lng: start.lng });
+              setPlaces(await getPlaces());
+            }}
+            onRemove={async (id) => { await deletePlace(id); setPlaces(await getPlaces()); }}
+          />
           {!loops.length && <Text style={s.muted}>Green dot in the wrong place? Tap the right spot on the map.</Text>}
         </>
       ) : (
         <>
+          <SavedStartButtons places={places} onPick={findStart} />
           <PlaceSearch placeholder="Address or town…" onPick={findStart} showLocate />
           <Text style={s.muted}>…or click the map.</Text>
         </>
@@ -190,6 +205,7 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
   const p2pPanel = (
     <>
       <Text style={s.muted}>Click the map or search to add stops in order.</Text>
+      {!waypoints.length && <SavedStartButtons places={places} onPick={(w) => changeWaypoints([w])} />}
       <PlaceSearch placeholder="Add a stop…" onPick={(w) => changeWaypoints([...waypoints, w])} />
       <View style={{ gap: 6 }}>
         {waypoints.map((w, i) => (

@@ -47,6 +47,7 @@ A ride planner for leisure motorcycle riders (originally built for a family in n
 - **Day ride (loop):** pick a start point and a time or distance, and it suggests up to 6 loops on pleasant roads (single lane each way, low traffic, scenic, curvy), avoiding highways and highway-like roads.
 - **Point to point:** route through chosen stops using the same road preferences.
 - **Navigate:** "Ride with Google Maps" starts Google's turn-by-turn directions from where the phone is, going to the route's start first; "Preview in Google Maps" shows just the route (split into parts, see Routing) or a GPX download for apps like OsmAnd that follow a track exactly.
+- **Saved starts:** up to 2 named start points (`MAX_PLACES`), stored only on her device.
 - **My Rides:** save routes, log rides (date, duration, 1–5 star rating, notes), and sort by most recent, best rated or shortest.
 
 ## Project layout
@@ -66,7 +67,7 @@ mobile/                       ← the app (Expo / React Native + TypeScript; run
   src/routing/profile.ts      ← GENERATED copy of the routing profile (don't edit by hand)
   src/components/RouteMap.web.tsx ← map on web (Leaflet + OpenStreetMap)
   src/components/RouteMap.tsx     ← map on phones (react-native-maps)
-  src/storage.ts              ← saves routes/rides on the device (AsyncStorage → browser localStorage on web)
+  src/storage.ts              ← saves routes/rides/starts on the device (AsyncStorage → browser localStorage on web)
   src/export.ts               ← Google Maps link, GPX export, mile/time formatting
   scripts/expo.cjs            ← cross-platform wrapper used by `npm start` / `npm run web`
   app.config.js               ← reads EXPO_BASE_URL so the web build works under /<repo-name>/ on GitHub Pages

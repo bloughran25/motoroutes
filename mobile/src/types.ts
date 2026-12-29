@@ -51,3 +51,6 @@ export type RideLog = {
   rating: number; // 1-5
   notes: string;
 };
+
+/** A start the rider uses often. Kept only on their device. */
+export interface SavedPlace { id: string; name: string; lat: number; lng: number }
