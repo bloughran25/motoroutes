@@ -167,7 +167,8 @@ export async function suggestLoops(
     picked = pickDistinct(all.filter(isRealLoop), count);
   }
   if (picked.length) return picked;
-  if (!all.length && busy) throw new Error(SERVER_BUSY);
+  // Don't blame the roads (or offer a leftover out-and-back) when the server dropped most options.
+  if (busy) throw new Error(SERVER_BUSY);
 
   // Nothing fits. Prefer a true loop of the wrong length, then a ride that doubles back.
   // Offer just one; the screen explains what's wrong with it (see loopProblem).

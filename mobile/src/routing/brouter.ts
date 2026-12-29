@@ -70,7 +70,8 @@ function getProfile(base: string, forceUpload = false): Promise<string> {
 
 /** True if a failure means "too slow / overloaded" rather than "no road there". */
 export const isServerBusy = (e: any) =>
-  e?.name === 'AbortError' || e instanceof TypeError || /watchdog|HTTP (403|429|50[234])/.test(e?.message ?? '');
+  // Giving up on one request while others are quick means "no road there", not "busy".
+  (e?.name === 'AbortError' && adaptiveTimeout() > 10000) || e instanceof TypeError || /watchdog|HTTP (403|429|50[234])/.test(e?.message ?? '');
 
 // How long recent successful requests took, so we can tell "server is slow" from "no road there".
 const recentMs: number[] = [];
