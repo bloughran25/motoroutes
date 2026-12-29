@@ -22,7 +22,7 @@ const SEARCH_BUDGET_MS = 60000;
 
 const SERVER_BUSY = 'The free route service is very busy right now. Please try again in a few minutes.';
 
-function targetMeters(t: LoopTarget) {
+export function targetMeters(t: LoopTarget) {
   const miles = t.kind === 'miles' ? (t.min + t.max) / 2 : (t.value / 60) * ASSUMED_MPH;
   return miles * 1609.34;
 }
@@ -166,6 +166,8 @@ function pickDistinct(cands: LoopCandidate[], count: number): LoopCandidate[] {
   return picked.map((p) => p.c);
 }
 
+const noBonus = () => 0;
+
 export async function suggestLoops(
   start: Waypoint,
   target: LoopTarget,
@@ -174,7 +176,10 @@ export async function suggestLoops(
   /** Rides already saved: anything that mostly follows one of these is left out. */
   saved: LatLng[][] = [],
   shape: RideShape = 'loop',
+  /** Extra appeal of a ride, e.g. for places to stop along it. Only affects ranking, never the road rules. */
+  bonus: (r: PlannedRoute) => number = noBonus,
 ): Promise<{ loops: LoopCandidate[]; hidSaved: boolean }> {
+  const favouring = bonus !== noBonus;
   const savedCells = saved.map(cellSet);
   let hidSaved = false;
   const fresh = (cands: LoopCandidate[]) => cands.filter((c) => {
@@ -190,14 +195,15 @@ export async function suggestLoops(
   const onError = (e: unknown) => { busy ||= !local && isServerBusy(e); lastError = e; };
   let all: LoopCandidate[] = [];
   const explore = async (t: LoopTarget, shapes: Shape[]) => {
-    all = all.concat(fresh(await buildCandidates(start, t, shape, shapes, deadline, onProgress, onError)));
+    const found = fresh(await buildCandidates(start, t, shape, shapes, deadline, onProgress, onError));
+    all = all.concat(found.map((c) => ({ ...c, score: c.score + bonus(c) })));
   };
   const around = (n: number, spread: number, offset = 0) =>
     Array.from({ length: n }, (_, i) => ({ b: offset + (i * 360) / n, spread }));
   // Take a few extra, work out how well Google Maps can follow each, then keep the best.
   const choose = (cands: LoopCandidate[]) =>
     pickDistinct(cands, local ? count + 6 : count)
-      .map((c) => { const p = addPins(c); return { ...c, ...p, score: score(p, target, shape) }; })
+      .map((c) => { const p = addPins(c); return { ...c, ...p, score: score(p, target, shape) + bonus(p) }; })
       // Google would take a highway here whatever stops we add.
       .filter((c) => (c.pinHighwayM ?? 0) <= MAX_HIGHWAY_M)
       .sort((a, b) => b.score - a.score)
@@ -221,8 +227,10 @@ export async function suggestLoops(
     const more = shape === 'loop'
       ? [[80, 0], [50, 5.6], [30, 5.6], [70, 16.9], [45, 0], [60, 11.25], [35, 16.9], [90, 11.25]]
       : [[0, 11.25], [30, 5.6], [10, 5.6], [0, 5.6], [0, 16.9]];
+    // When something is being favoured, look a bit further even if there are enough, to have more to choose from.
+    let extra = favouring ? 2 : 0;
     for (const [spread, offset] of more) {
-      if (enough() || Date.now() > giveUp) break;
+      if ((enough() && extra-- <= 0) || Date.now() > giveUp) break;
       await explore(target, around(16, spread, offset));
     }
   }

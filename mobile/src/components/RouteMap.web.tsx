@@ -3,7 +3,7 @@ import L from 'leaflet';
 import { useEffect } from 'react';
 import { CircleMarker, MapContainer, Marker, Polyline, TileLayer, Tooltip, useMap, useMapEvents } from 'react-leaflet';
 import { LatLng } from '../types';
-import { PLACE_KINDS, placeKey } from '../places';
+import { FOOD_ICON, PLACE_KINDS, placeKey } from '../places';
 import { MapRoute, RouteMapProps } from './RouteMap.types';
 
 function ClickHandler({ onPress }: { onPress?: RouteMapProps['onPress'] }) {
@@ -32,7 +32,7 @@ const placeIcon = (emoji: string) => L.divIcon({
   className: '', iconSize: [24, 24], iconAnchor: [12, 12],
   html: `<div style="width:24px;height:24px;border-radius:12px;background:#fff;box-shadow:0 1px 3px #0006;font-size:14px;line-height:24px;text-align:center">${emoji}</div>`,
 });
-const PLACE_ICONS = Object.fromEntries(PLACE_KINDS.map((k) => [k.kind, placeIcon(k.icon)]));
+const PLACE_ICONS = Object.fromEntries([...PLACE_KINDS, { kind: 'food', icon: FOOD_ICON }].map((k) => [k.kind, placeIcon(k.icon)]));
 
 export default function RouteMap({ waypoints = [], coords, routes = [], focus, places = [], onPress, onRoutePress, style }: RouteMapProps) {
   const all: MapRoute[] = coords ? [{ coords, color: '#e8590c', selected: true }] : routes;

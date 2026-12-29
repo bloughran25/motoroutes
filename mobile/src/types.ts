@@ -57,12 +57,14 @@ export type RideLog = {
 /** A full loop, or out to a turnaround and back with little loops where side roads allow. */
 export type RideShape = 'loop' | 'outback';
 
-export type PlaceKind = 'waterfall' | 'view' | 'historic' | 'hike';
+export type PlaceKind = 'waterfall' | 'view' | 'historic' | 'hike' | 'food';
 /** Somewhere worth stopping near a ride. */
 export interface Place {
   kind: PlaceKind; lat: number; lng: number; name: string;
   /** Hikes: total walk in miles, there and back. */
   walkMi?: number;
+  /** Food: what sort of place, and minutes of riding before you reach it. */
+  serves?: string; minutes?: number;
   /** How far into the ride, and how far off the route, in metres. */
   atM: number; offM: number;
 }

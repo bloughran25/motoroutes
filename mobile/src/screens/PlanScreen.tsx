@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, Switch, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import FoodAlong from '../components/FoodAlong';
 import MapsButtons from '../components/MapsButtons';
 import PlaceSearch from '../components/PlaceSearch';
 import PlacesAlong from '../components/PlacesAlong';
@@ -9,8 +10,8 @@ import { SavedStartButtons, SaveStart } from '../components/SavedStarts';
 import { fmtMiles, fmtTime } from '../export';
 import { planRoute } from '../routing/brouter';
 import { addPins } from '../routing/local';
-import { compass, LoopCandidate, LoopTarget, loopProblem, suggestLoops } from '../routing/loops';
-import { PLACE_KINDS, usePlaces } from '../places';
+import { compass, LoopCandidate, LoopTarget, loopProblem, suggestLoops, targetMeters } from '../routing/loops';
+import { FOOD_WINDOW_MIN, foodAlong, loadFood, loadPlaces, PLACE_KINDS, placesAlong, placesBonus, reach, thin, useFood, usePlaces } from '../places';
 import { addPlace, addRoute, deletePlace, getPlaces, getRoutes, uid } from '../storage';
 import { PlaceKind, PlannedRoute, RideShape, SavedPlace, SavedRoute, Waypoint } from '../types';
 import { Button, colors, s } from '../ui';
@@ -71,6 +72,11 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
   const [hours, setHours] = useState('2');
   const [minMiles, setMinMiles] = useState('50');
   const [maxMiles, setMaxMiles] = useState('70');
+  const [favorPlaces, setFavorPlaces] = useState(false);
+  const [wantFood, setWantFood] = useState(false);
+  const [foodHours, setFoodHours] = useState('1');
+  const foodMin = wantFood && toNumber(foodHours) > 0 ? toNumber(foodHours) * 60 : null;
+  const [nearby, setNearby] = useState<string[]>([]); // what's along each suggestion, in icons
   const [loops, setLoops] = useState<LoopCandidate[]>([]);
   const [sel, setSel] = useState(0);
   const [hid, setHid] = useState(false);
@@ -89,7 +95,26 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
   const shown = viewing ?? (mode === 'loop' ? loops[sel] : route) ?? null;
   const stops = usePlaces(shown?.coords);
   const [kinds, setKinds] = useState<PlaceKind[]>(PLACE_KINDS.map((k) => k.kind));
-  const visibleStops = stops.filter((p) => kinds.includes(p.kind));
+  const food = useFood(shown, foodMin);
+  const visibleStops = [...stops.filter((p) => kinds.includes(p.kind)), ...food.places.filter((p) => Math.abs(p.minutes! - foodMin!) <= FOOD_WINDOW_MIN).slice(0, 10)];
+  const foodControls = (
+    <>
+      <View style={s.row}>
+        <Switch value={wantFood} onValueChange={setWantFood} accessibilityLabel="Stop for food" />
+        <Text style={{ flex: 1 }}>Stop for casual food</Text>
+      </View>
+      {wantFood && (
+        <View style={s.row}>
+          <Text>After about</Text>
+          <TextInput style={[s.input, { width: 64 }]} value={foodHours} onChangeText={setFoodHours} keyboardType="decimal-pad" accessibilityLabel="Hours until food" />
+          <Text>hours of riding</Text>
+        </View>
+      )}
+    </>
+  );
+  const foodPanel = shown && foodMin && food.ready
+    ? <FoodAlong key={`${shown.distanceM}:${foodMin}`} places={food.places} afterMin={foodMin} rideS={shown.timeS} onPick={(p) => setFocus({ lat: p.lat, lng: p.lng })} />
+    : null;
   const placesPanel = <PlacesAlong key={shown ? `${shown.coords.length}:${shown.distanceM}` : ''} places={stops} kinds={kinds} onKinds={setKinds} onPick={(p) => setFocus({ lat: p.lat, lng: p.lng })} />;
 
   const pickStart = (w: Waypoint) => { setStart(w); setLoops([]); setViewing(null); setAccuracyM(undefined); };
@@ -112,8 +137,20 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
     setErr(''); setLoops([]);
     try {
       const saved = (await getRoutes()).map((r) => r.coords);
-      const { loops: res, hidSaved } = await suggestLoops(start, target, setBusy, 6, saved, shape);
+      // Places and food are extras: if the lists don't load, still suggest rides.
+      setBusy('Loading places…');
+      const places = await loadPlaces().catch(() => null);
+      const eats = foodMin ? await loadFood(reach(start, targetMeters(target))).catch(() => null) : null;
+      const bonus = ({ coords, timeS }: PlannedRoute, few = thin(coords)) =>
+        (favorPlaces && places ? placesBonus(placesAlong(few, places)) : 0)
+        + (eats && foodMin && foodAlong({ coords: few, timeS }, eats, foodMin).some((p) => Math.abs(p.minutes! - foodMin) <= FOOD_WINDOW_MIN) ? 1.5 : 0);
+      const { loops: res, hidSaved } = await suggestLoops(start, target, setBusy, 6, saved, shape, (favorPlaces && places) || eats ? bonus : undefined);
       setHid(hidSaved);
+      setNearby(res.map((r) => {
+        const near = places ? placesAlong(r.coords, places) : [];
+        return PLACE_KINDS.map((k) => ({ icon: k.icon, n: near.filter((p) => p.kind === k.kind).length }))
+          .filter((k) => k.n).map((k) => `${k.icon} ${k.n}`).join('   ');
+      }));
       if (!res.length) setErr(`No new ${shape === 'loop' ? 'loops' : 'rides'} found from here that stay off the main highways. Try a different length, or start from a side street nearby.`);
       const problem = res.length ? loopProblem(res[0], target, shape) : null;
       setOfferOutback(shape === 'loop' && (res.length < 3 || problem === 'length' || problem === 'backtracks'));
@@ -196,6 +233,12 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
         </View>
       </View>
 
+      <View style={s.row}>
+        <Switch value={favorPlaces} onValueChange={(v) => { setFavorPlaces(v); setLoops([]); }} accessibilityLabel="Favor rides with places to stop" />
+        <Text style={{ flex: 1 }}>Favor rides with places to stop</Text>
+      </View>
+      {foodControls}
+
       <Button title={busy ? busy : shape === 'loop' ? 'Suggest loops' : 'Suggest rides'} onPress={() => findLoops(shape)} disabled={!!busy || !start} />
       {!!busy && <ActivityIndicator color={colors.accent} />}
 
@@ -209,6 +252,7 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
             <Text style={{ fontWeight: '700' }}>{fmtMiles(l.distanceM)} · ~{fmtTime(l.timeS)}</Text>
           </View>
           <RouteStatsLine stats={l.stats} />
+          {!!nearby[i] && <Text>{nearby[i]}</Text>}
         </Pressable>
       ))}
       {loops.length > 0 && (
@@ -217,6 +261,7 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
           Not every road's speed limit is on record. Where it's missing, we go by the type of road.
         </Text>
       )}
+      {selected && foodPanel}
       {selected && placesPanel}
       {selected && <SaveBox route={selected} defaultName={`${startName} ${compass(selected.bearing)} ${shape === 'loop' ? 'loop' : 'out and back'} (${fmtMiles(selected.distanceM)})`} onSaved={onSaved} />}
     </>
@@ -252,6 +297,8 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
         <View style={s.card}>
           <Text style={{ fontSize: 16, fontWeight: '700' }}>{fmtMiles(route.distanceM)} · ~{fmtTime(route.timeS)}</Text>
           <RouteStatsLine stats={route.stats} />
+          {foodControls}
+          {foodPanel}
           {placesPanel}
           <SaveBox route={route} defaultName="" onSaved={onSaved} />
         </View>
@@ -264,6 +311,8 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
       <Text style={{ fontSize: 16, fontWeight: '700' }}>{viewing.name}</Text>
       <Text>{fmtMiles(viewing.distanceM)} · ~{fmtTime(viewing.timeS)}</Text>
       <RouteStatsLine stats={viewing.stats} />
+      {foodControls}
+      {foodPanel}
       {placesPanel}
       <MapsButtons route={viewing} name={viewing.name} />
       <Button title="Close" kind="secondary" onPress={() => setViewing(null)} />
