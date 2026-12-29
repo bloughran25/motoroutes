@@ -1,5 +1,6 @@
 import { LatLng, PlannedRoute, Waypoint } from '../types';
 import { cellKey, cellSet, destination, haversine, jaccard, resample } from './geo';
+import { isLocal, localTurnPoint } from './local';
 import { adaptiveTimeout, isServerBusy, planRoute } from './brouter';
 
 export type LoopTarget = { kind: 'miles'; min: number; max: number } | { kind: 'minutes'; value: number };
@@ -58,8 +59,9 @@ export function loopProblem(r: PlannedRoute, t: LoopTarget): 'backtracks' | 'len
   return ok ? null : 'length';
 }
 
-function loopWaypoints(start: Waypoint, r: number, { b, spread }: Shape): Waypoint[] {
-  return [start, destination(start, r, b - spread), destination(start, r, b + spread)];
+async function loopWaypoints(start: Waypoint, r: number, { b, spread }: Shape): Promise<Waypoint[]> {
+  const [p, q] = [b - spread, b + spread].map((deg) => destination(start, r, deg));
+  return [start, await localTurnPoint(start, p), await localTurnPoint(start, q)];
 }
 
 /** Run async tasks with limited concurrency (be polite to the public BRouter server). */
@@ -88,7 +90,7 @@ async function buildCandidates(
   const first = await pool(
     shapes.map((sh) => async () => {
       const r = targetMeters(target) / (perimeterPerR(sh.spread) * ROAD_FACTOR);
-      return { sh, r, route: await planRoute(loopWaypoints(start, r, sh), true, adaptiveTimeout) };
+      return { sh, r, route: await planRoute(await loopWaypoints(start, r, sh), true, adaptiveTimeout) };
     }),
     4,
     onError,
@@ -103,7 +105,7 @@ async function buildCandidates(
       if (lengthIsFine(c.route, target) || outOfTime()) return c;
       const r = c.r / Math.min(2, Math.max(0.5, err));
       try {
-        const route = await planRoute(loopWaypoints(start, r, c.sh), true, adaptiveTimeout);
+        const route = await planRoute(await loopWaypoints(start, r, c.sh), true, adaptiveTimeout);
         return Math.abs(lengthError(route, target) - 1) < Math.abs(err - 1) ? { sh: c.sh, r, route } : c;
       } catch {
         return c; // resized turn points unroutable (e.g. in a lake): keep the original
@@ -155,7 +157,7 @@ export async function suggestLoops(
   let busy = false;
   const onError = (e: unknown) => { busy ||= isServerBusy(e); };
 
-  onProgress?.('Exploring 8 directions…');
+  onProgress?.((await isLocal(start)) ? 'Finding loops…' : 'Finding loops (can take a minute or two)…');
   let all = await buildCandidates(start, target, BEARINGS.map((b) => ({ b, spread: 60 })), deadline, onProgress, onError);
   let picked = pickDistinct(all.filter(isRealLoop), count);
 
@@ -167,13 +169,26 @@ export async function suggestLoops(
     picked = pickDistinct(all.filter(isRealLoop), count);
   }
   if (picked.length) return picked;
+
+  // Where roads are few there may be no loop that short, but a longer one close by. Looking
+  // costs nothing when routes are worked out on the device.
+  if (await isLocal(start)) {
+    for (const k of [1.6, 2.5]) {
+      const longer: LoopTarget = target.kind === 'miles'
+        ? { ...target, min: target.min * k, max: target.max * k }
+        : { ...target, value: target.value * k };
+      all = all.concat(await buildCandidates(start, longer, BEARINGS.map((b) => ({ b, spread: 60 })), deadline, onProgress, onError));
+    }
+  }
   // Don't blame the roads (or offer a leftover out-and-back) when the server dropped most options.
   if (busy) throw new Error(SERVER_BUSY);
 
   // Nothing fits. Prefer a true loop of the wrong length, then a ride that doubles back.
   // Offer just one; the screen explains what's wrong with it (see loopProblem).
   const wrongLength = all.filter((c) => loopProblem(c, target) === 'length');
-  return pickDistinct(wrongLength.length ? wrongLength : all, 1);
+  if (!wrongLength.length) return pickDistinct(all, 1);
+  const lengthGap = (c: LoopCandidate) => Math.abs(Math.log(lengthError(c, target)));
+  return wrongLength.sort((a, b) => lengthGap(a) - lengthGap(b)).slice(0, 1);
 }
 
 /**

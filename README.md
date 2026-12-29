@@ -67,8 +67,8 @@ It may ask permission to install a couple of free tools (Git and Node.js). Say y
 ## How it works (for the curious)
 
 - **Maps and roads** come from [OpenStreetMap](https://www.openstreetmap.org), a free map made by volunteers.
-- **Routes** are calculated by [BRouter](https://brouter.de) with a custom "motorcycle scenic" profile. It prefers two-lane country roads and roads near forests and water, and avoids highways, multi-lane roads, busy towns and traffic lights.
-- **Navigation:** send a route to Google Maps, or download a GPX file for a navigation app like OsmAnd.
+- **Routes** near home (North Jersey up through the Adirondacks) are worked out right on your phone, from road data that comes with the app. Farther away, the free [BRouter](https://brouter.de) service does it. Both prefer two-lane country roads and roads near forests and water, and avoid highways, multi-lane roads, busy towns and traffic lights.
+- **Navigation:** tap "Ride with Google Maps" for spoken directions, or download a GPX file for a navigation app like OsmAnd.
 - **Your saved rides** stay on your own computer or phone.
 - **Publishing:** every change saved to `main` is automatically built and published to GitHub Pages (`.github/workflows/deploy-web.yml`).
 

@@ -46,7 +46,7 @@ A ride planner for leisure motorcycle riders (originally built for a family in n
 
 - **Day ride (loop):** pick a start point and a time or distance, and it suggests 3 loops on pleasant roads (single lane each way, low traffic, scenic, curvy), avoiding highways and highway-like roads.
 - **Point to point:** route through chosen stops using the same road preferences.
-- **Navigate:** "Open in Google Maps" (8 points along the route keep Google on our roads; Google caps links at about 9 stops) or a GPX download for apps like OsmAnd that follow a track exactly.
+- **Navigate:** "Ride with Google Maps" starts Google's turn-by-turn directions (8 points along the route keep Google on our roads; Google caps links at about 9 stops) or a GPX download for apps like OsmAnd that follow a track exactly.
 - **My Rides:** save routes, log rides (date, duration, 1–5 star rating, notes), and sort by most recent, best rated or shortest.
 
 ## Project layout
@@ -60,6 +60,8 @@ mobile/                       ← the app (Expo / React Native + TypeScript; run
   src/screens/RidesScreen.tsx ← saved routes and ride logs
   src/routing/loops.ts        ← loop generator and scoring (the "smart" part)
   src/routing/brouter.ts      ← talks to the routing server; picks local or public server
+  src/routing/local.ts        ← finds routes on the device from the road tiles
+  public/roads/               ← GENERATED road tiles (see Routing)
   src/routing/geo.ts          ← distance/bearing math, curviness, overlap detection
   src/routing/profile.ts      ← GENERATED copy of the routing profile (don't edit by hand)
   src/components/RouteMap.web.tsx ← map on web (Leaflet + OpenStreetMap)
@@ -76,13 +78,15 @@ routing-server/               ← optional local BRouter server (needs Java 17+)
 
 ## Routing: how roads get chosen
 
-- **Engine:** BRouter (open source, built on OpenStreetMap data). `brouter.ts` picks a server: `EXPO_PUBLIC_BROUTER_URL` if set, otherwise a local server on port 17777 if one is running, otherwise public https://brouter.de (with our profile uploaded at runtime).
+- **On the device first** (`src/routing/local.ts`): the website ships small road-data tiles (`mobile/public/roads`, longitude 73–76°W, latitude 40–45°N: North Jersey, eastern PA/NY, the Adirondacks) and the browser finds routes itself. Fast, free, and no server to be overloaded. Round trips penalize roads already ridden, so loops don't double back.
+  - **Rebuild the tiles with `routing-server/road-data/build.sh`** after editing the profile, to cover a bigger area, or to refresh map data (Java 17+ and Python 3, about 2 minutes). Tile format is described in `road-data/pack.py`. Driveways and parking lots are left out.
+- **Fallback engine, outside that area:** BRouter (open source, built on OpenStreetMap data). `brouter.ts` picks a server: `EXPO_PUBLIC_BROUTER_URL` if set, otherwise a local server on port 17777 if one is running, otherwise public https://brouter.de (with our profile uploaded at runtime).
 - **The profile** (`routing-server/profiles/moto-twisty.brf`) gives each road a cost per meter; lower means preferred. Motorway/trunk roads are effectively banned. Primary roads, multi-lane roads, fast roads and built-up areas are penalized. Forests and water nearby lower the cost. Traffic lights add cost.
   - Many roads in OpenStreetMap have no `lanes` tag. The profile *assumes* main roads in built-up areas are multi-lane unless tagged as one lane each way. (This is how it avoids roads like E Hanover Ave and NJ Rt 10.)
-  - **After editing the .brf, run `npm run sync-profile` in `mobile/`.** That regenerates `src/routing/profile.ts`, the copy the app uploads to the public server. Restart the local routing server too, if it's running.
+  - **After editing the .brf, run `npm run sync-profile` in `mobile/`.** That regenerates `src/routing/profile.ts`, the copy the app uploads to the public server. Then rebuild the road tiles (above), which is what the app mostly uses. Restart the local routing server too, if it's running.
   - Profile language reference: https://github.com/abrensch/brouter/blob/master/docs/developers/profile_developers_guide.md
 - **Loops** (`loops.ts`): 8 candidate loops (start → two turn points 60° apart → start) are routed, resized toward the target length, cleaned of dead-end spurs, then scored on: back-road share, profile cost (scenery and traffic), curviness, overlap (penalized), and length error. Up to 3 distinct true loops are returned (at most ~20% of the ride on roads used twice, length within 35% of the requested hours, or inside the requested mile range). If there are fewer than 3, 8 more in-between directions are tried. If none qualifies, one closest match is returned and the screen says what's wrong with it (`loopProblem`).
-- **Be gentle with the public server.** Each loop search makes about 15–40 requests. It's a free volunteer service and it throttles (HTTP 403) when hammered, so don't run loop searches in tight automated test loops against it.
+- **Be gentle with the public server.** Outside our area, each loop search makes about 15–40 requests. It's a free volunteer service and it throttles (HTTP 403) when hammered, so don't run loop searches in tight automated test loops against it.
 
 ## Working on the code
 

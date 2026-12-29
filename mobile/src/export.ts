@@ -26,16 +26,17 @@ function sampleAlong(coords: LatLng[], n: number): LatLng[] {
 }
 
 /**
- * Google Maps directions URL. Google allows ~9 waypoints in a URL, so we pin the
- * route with points sampled along OUR geometry to keep Google on our roads.
+ * Google Maps link that starts turn-by-turn directions. Google allows about 9 stops in a link,
+ * so we pin the route with points along OUR geometry to keep Google on our roads.
+ * No origin: Google only starts navigating when it begins from where the phone is.
  */
 export function googleMapsUrl(r: PlannedRoute): string {
-  const origin = r.coords[0];
-  const dest = r.coords[r.coords.length - 1];
   const via = sampleAlong(r.coords, 8);
+  // Planned from somewhere other than here? Then ride to the start first.
+  if (r.waypoints[0]?.label !== 'My location') via.unshift(r.coords[0]);
   return (
-    `https://www.google.com/maps/dir/?api=1&travelmode=driving` +
-    `&origin=${ll(origin)}&destination=${ll(dest)}` +
+    `https://www.google.com/maps/dir/?api=1&travelmode=driving&dir_action=navigate` +
+    `&destination=${ll(r.coords[r.coords.length - 1])}` +
     `&waypoints=${encodeURIComponent(via.map(ll).join('|'))}`
   );
 }

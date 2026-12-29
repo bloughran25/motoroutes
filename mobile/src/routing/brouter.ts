@@ -2,6 +2,7 @@ import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 import { LatLng, PlannedRoute, RouteStats, Waypoint } from '../types';
 import { curviness, overlap } from './geo';
+import { planLocal } from './local';
 import { MOTO_PROFILE } from './profile';
 
 // Which routing server to use, in order:
@@ -129,6 +130,10 @@ function roadMix(messages: string[][]): Pick<RouteStats, 'backRoadShare' | 'bigR
 
 export async function planRoute(waypoints: Waypoint[], roundTrip: boolean, timeout: Timeout = 20000): Promise<PlannedRoute> {
   if (waypoints.length < 2) throw new Error('Add at least a start and one more point.');
+  const local = await planLocal(waypoints, roundTrip);
+  if (local) return local;
+
+  // Outside the area we have road data for: ask a routing server.
   const points: LatLng[] = roundTrip ? [...waypoints, waypoints[0]] : waypoints;
 
   const base = await getServer();

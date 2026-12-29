@@ -32,7 +32,7 @@ function SaveBox({ route, defaultName, onSaved }: { route: PlannedRoute; default
   return (
     <View style={{ gap: 8 }}>
       <View style={s.row}>
-        <Button title="Open in Google Maps" kind="secondary" onPress={() => openInGoogleMaps(route)} style={{ flex: 1 }} />
+        <Button title="Ride with Google Maps" kind="secondary" onPress={() => openInGoogleMaps(route)} style={{ flex: 1 }} />
         <Button title="GPX" kind="secondary" onPress={() => downloadGpx(route, name || 'route')} />
       </View>
       <TextInput style={s.input} placeholder="Name this route" value={name} onChangeText={setName} />
@@ -160,7 +160,6 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
 
       <Button title={busy ? busy : 'Suggest loops'} onPress={findLoops} disabled={!!busy || !start} />
       {!!busy && <ActivityIndicator color={colors.accent} />}
-      {!!busy && <Text style={s.muted}>This can take a minute or two when the free route service is busy.</Text>}
 
       {!!notice && loops.length > 0 && <Text style={{ color: '#c92a2a' }}>{notice}</Text>}
       {loops.map((l, i) => (
@@ -218,7 +217,7 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
       <Text>{fmtMiles(viewing.distanceM)} · ~{fmtTime(viewing.timeS)}</Text>
       <RouteStatsLine stats={viewing.stats} />
       <View style={s.row}>
-        <Button title="Open in Google Maps" kind="secondary" onPress={() => openInGoogleMaps(viewing)} style={{ flex: 1 }} />
+        <Button title="Ride with Google Maps" kind="secondary" onPress={() => openInGoogleMaps(viewing)} style={{ flex: 1 }} />
         <Button title="GPX" kind="secondary" onPress={() => downloadGpx(viewing, viewing.name)} />
       </View>
       <Button title="Close" kind="secondary" onPress={() => setViewing(null)} />
