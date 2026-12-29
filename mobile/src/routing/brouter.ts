@@ -52,8 +52,8 @@ function getServer(): Promise<string> {
 const isPublic = (base: string) => base.includes('brouter.de');
 
 let uploadedProfile: Promise<string> | null = null;
-async function getProfile(base: string, forceUpload = false): Promise<string> {
-  if (!isPublic(base)) return NAMED_PROFILE;
+function getProfile(base: string, forceUpload = false): Promise<string> {
+  if (!isPublic(base)) return Promise.resolve(NAMED_PROFILE);
   if (uploadedProfile && !forceUpload) return uploadedProfile;
   uploadedProfile = fetch(`${base}/profile`, { method: 'POST', body: MOTO_PROFILE })
     .then((r) => r.json())
@@ -68,20 +68,42 @@ async function getProfile(base: string, forceUpload = false): Promise<string> {
   return uploadedProfile;
 }
 
-async function requestRoute(base: string, points: LatLng[], profile: string, timeoutMs = 20000) {
+/** True if a failure means "too slow / overloaded" rather than "no road there". */
+export const isServerBusy = (e: any) =>
+  e?.name === 'AbortError' || e instanceof TypeError || /watchdog|HTTP (403|429|50[234])/.test(e?.message ?? '');
+
+// How long recent successful requests took, so we can tell "server is slow" from "no road there".
+const recentMs: number[] = [];
+
+/** Short cutoff when the server is answering quickly, patient when it's slow or not yet known. */
+export function adaptiveTimeout() {
+  if (recentMs.length < 2) return 25000;
+  const median = [...recentMs].sort((a, b) => a - b)[Math.floor(recentMs.length / 2)];
+  return Math.min(25000, Math.max(5000, 4 * median));
+}
+
+type Timeout = number | (() => number);
+
+async function requestRoute(base: string, points: LatLng[], profile: string, timeout: Timeout = 20000) {
   const lonlats = points.map((p) => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`).join('|');
   const url = `${base}?lonlats=${lonlats}&profile=${profile}&alternativeidx=0&format=geojson`;
   // Unreachable waypoints make BRouter search ~17 s before failing; good routes take <2 s.
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  const began = Date.now();
+  // Re-check the limit while waiting: it may drop once other requests show the server is fast.
+  const timer = setInterval(() => {
+    if (Date.now() - began > (typeof timeout === 'number' ? timeout : timeout())) ctrl.abort();
+  }, 250);
   let res: Response, text: string;
   try {
     res = await fetch(url, { signal: ctrl.signal });
     text = await res.text();
   } finally {
-    clearTimeout(timer);
+    clearInterval(timer);
   }
   if (!res.ok || !text.startsWith('{')) throw new Error(text.slice(0, 200) || `HTTP ${res.status}`);
+  recentMs.push(Date.now() - began);
+  if (recentMs.length > 10) recentMs.shift();
   return JSON.parse(text);
 }
 
@@ -104,18 +126,27 @@ function roadMix(messages: string[][]): Pick<RouteStats, 'backRoadShare' | 'bigR
   return { backRoadShare: total ? back / total : 0, bigRoadShare: total ? big / total : 0 };
 }
 
-export async function planRoute(waypoints: Waypoint[], roundTrip: boolean, timeoutMs = 20000): Promise<PlannedRoute> {
+export async function planRoute(waypoints: Waypoint[], roundTrip: boolean, timeout: Timeout = 20000): Promise<PlannedRoute> {
   if (waypoints.length < 2) throw new Error('Add at least a start and one more point.');
   const points: LatLng[] = roundTrip ? [...waypoints, waypoints[0]] : waypoints;
 
   const base = await getServer();
+  const pending = getProfile(base);
+  const profile = await pending;
   let geo;
   try {
-    geo = await requestRoute(base, points, await getProfile(base), timeoutMs);
-  } catch (e) {
+    geo = await requestRoute(base, points, profile, timeout);
+  } catch (e: any) {
     if (!isPublic(base)) throw e;
-    // Custom profiles expire on the public server; re-upload once and retry.
-    geo = await requestRoute(base, points, await getProfile(base, true), timeoutMs);
+    if (isServerBusy(e) && e.name !== 'AbortError') {
+      // The server drops requests when overloaded: give it a moment, then try once more.
+      await new Promise((r) => setTimeout(r, 2000));
+      geo = await requestRoute(base, points, profile, timeout);
+    } else if (/HTTP 500|profile/i.test(e.message ?? '')) {
+      // Custom profiles expire on the public server (it answers a blank HTTP 500); re-upload once and retry. If another
+      // request already re-uploaded it, use that one. Never re-upload just for being slow.
+      geo = await requestRoute(base, points, await getProfile(base, uploadedProfile === pending), timeout);
+    } else throw e;
   }
 
   const f = geo.features[0];

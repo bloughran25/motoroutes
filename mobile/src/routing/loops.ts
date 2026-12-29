@@ -1,6 +1,6 @@
 import { LatLng, PlannedRoute, Waypoint } from '../types';
 import { cellKey, cellSet, destination, haversine, jaccard, resample } from './geo';
-import { planRoute } from './brouter';
+import { adaptiveTimeout, isServerBusy, planRoute } from './brouter';
 
 export type LoopTarget = { kind: 'miles'; min: number; max: number } | { kind: 'minutes'; value: number };
 
@@ -13,8 +13,12 @@ const MAX_OVERLAP = 0.1;
 const ROAD_FACTOR = 1.35;
 // Perimeter of start→A→B→start with A,B at radius r, ±spread degrees: 2r + 2r·sin(spread).
 const perimeterPerR = (spread: number) => 2 + 2 * Math.sin((spread * Math.PI) / 180);
-const ASSUMED_MPH = 30;
-const LOOP_TIMEOUT_MS = 5000; // candidates are disposable; drop slow/unroutable ones // back-road average, only for the first radius guess
+const ASSUMED_MPH = 30; // back-road average, only for the first radius guess
+// The public server answers in 1-2 s when quiet but 10-20 s when busy (see adaptiveTimeout).
+// After this long, stop refining and show the best loops found so far.
+const SEARCH_BUDGET_MS = 60000;
+
+const SERVER_BUSY = 'The free route service is very busy right now. Please try again in a few minutes.';
 
 function targetMeters(t: LoopTarget) {
   const miles = t.kind === 'miles' ? (t.min + t.max) / 2 : (t.value / 60) * ASSUMED_MPH;
@@ -59,14 +63,14 @@ function loopWaypoints(start: Waypoint, r: number, { b, spread }: Shape): Waypoi
 }
 
 /** Run async tasks with limited concurrency (be polite to the public BRouter server). */
-async function pool<T>(tasks: (() => Promise<T>)[], n: number): Promise<(T | null)[]> {
+async function pool<T>(tasks: (() => Promise<T>)[], n: number, onError?: (e: unknown) => void): Promise<(T | null)[]> {
   const out: (T | null)[] = new Array(tasks.length).fill(null);
   let i = 0;
   await Promise.all(
     Array.from({ length: n }, async () => {
       while (i < tasks.length) {
         const k = i++;
-        try { out[k] = await tasks[k](); } catch { out[k] = null; }
+        try { out[k] = await tasks[k](); } catch (e) { out[k] = null; onError?.(e); }
       }
     }),
   );
@@ -77,14 +81,17 @@ type Shape = { b: number; spread: number };
 
 /** Route a batch of loop shapes, resize them toward the target length and trim dead-end spurs. */
 async function buildCandidates(
-  start: Waypoint, target: LoopTarget, shapes: Shape[], onProgress?: (msg: string) => void,
+  start: Waypoint, target: LoopTarget, shapes: Shape[], deadline: number,
+  onProgress?: (msg: string) => void, onError?: (e: unknown) => void,
 ): Promise<LoopCandidate[]> {
+  const outOfTime = () => Date.now() > deadline;
   const first = await pool(
     shapes.map((sh) => async () => {
       const r = targetMeters(target) / (perimeterPerR(sh.spread) * ROAD_FACTOR);
-      return { sh, r, route: await planRoute(loopWaypoints(start, r, sh), true, LOOP_TIMEOUT_MS) };
+      return { sh, r, route: await planRoute(loopWaypoints(start, r, sh), true, adaptiveTimeout) };
     }),
     4,
+    onError,
   );
 
   // Rescale radius for candidates that missed the target length.
@@ -93,10 +100,10 @@ async function buildCandidates(
     first.map((c) => async () => {
       if (!c) return null;
       const err = lengthError(c.route, target);
-      if (lengthIsFine(c.route, target)) return c;
+      if (lengthIsFine(c.route, target) || outOfTime()) return c;
       const r = c.r / Math.min(2, Math.max(0.5, err));
       try {
-        const route = await planRoute(loopWaypoints(start, r, c.sh), true, LOOP_TIMEOUT_MS);
+        const route = await planRoute(loopWaypoints(start, r, c.sh), true, adaptiveTimeout);
         return Math.abs(lengthError(route, target) - 1) < Math.abs(err - 1) ? { sh: c.sh, r, route } : c;
       } catch {
         return c; // resized turn points unroutable (e.g. in a lake): keep the original
@@ -115,8 +122,8 @@ async function buildCandidates(
   const fixed = await pool(
     ranked.slice(0, 5).map((c) => async () => {
       const wps = trimSpur(c);
-      if (!wps) return c;
-      const route = await planRoute(wps, true, LOOP_TIMEOUT_MS);
+      if (!wps || outOfTime()) return c;
+      const route = await planRoute(wps, true, adaptiveTimeout);
       const s = score(route, target);
       return s > c.score ? { ...route, bearing: c.bearing, score: s } : c;
     }),
@@ -144,18 +151,23 @@ export async function suggestLoops(
 ): Promise<LoopCandidate[]> {
   const isRealLoop = (c: LoopCandidate) => loopProblem(c, target) === null;
 
+  const deadline = Date.now() + SEARCH_BUDGET_MS;
+  let busy = false;
+  const onError = (e: unknown) => { busy ||= isServerBusy(e); };
+
   onProgress?.('Exploring 8 directions…');
-  let all = await buildCandidates(start, target, BEARINGS.map((b) => ({ b, spread: 60 })), onProgress);
+  let all = await buildCandidates(start, target, BEARINGS.map((b) => ({ b, spread: 60 })), deadline, onProgress, onError);
   let picked = pickDistinct(all.filter(isRealLoop), count);
 
   // Lakes and dead-end roads can spoil most directions. Only then, spend more requests on
   // the in-between directions with a narrower loop shape.
-  if (picked.length < count) {
+  if (picked.length < count && Date.now() < deadline) {
     onProgress?.('Looking for better loops…');
-    all = all.concat(await buildCandidates(start, target, BEARINGS.map((b) => ({ b: b + 22.5, spread: 40 })), onProgress));
+    all = all.concat(await buildCandidates(start, target, BEARINGS.map((b) => ({ b: b + 22.5, spread: 40 })), deadline, onProgress, onError));
     picked = pickDistinct(all.filter(isRealLoop), count);
   }
   if (picked.length) return picked;
+  if (!all.length && busy) throw new Error(SERVER_BUSY);
 
   // Nothing fits. Prefer a true loop of the wrong length, then a ride that doubles back.
   // Offer just one; the screen explains what's wrong with it (see loopProblem).

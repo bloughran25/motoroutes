@@ -160,6 +160,7 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
 
       <Button title={busy ? busy : 'Suggest loops'} onPress={findLoops} disabled={!!busy || !start} />
       {!!busy && <ActivityIndicator color={colors.accent} />}
+      {!!busy && <Text style={s.muted}>This can take a minute or two when the free route service is busy.</Text>}
 
       {!!notice && loops.length > 0 && <Text style={{ color: '#c92a2a' }}>{notice}</Text>}
       {loops.map((l, i) => (
