@@ -97,7 +97,7 @@ export default function PlanScreen({ initial, onSaved }: { initial?: SavedRoute 
       const saved = (await getRoutes()).map((r) => r.coords);
       const { loops: res, hidSaved } = await suggestLoops(start, target, setBusy, 6, saved);
       setHid(hidSaved);
-      if (!res.length) setErr('No new loops found from here. Try a different start or length.');
+      if (!res.length) setErr('No new loops found from here that stay off the main highways. Try a different length, or start from a side street nearby.');
       const problem = res.length ? loopProblem(res[0], target) : null;
       setNotice(
         problem === 'backtracks'

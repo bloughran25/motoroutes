@@ -15,6 +15,8 @@ export type RouteStats = {
   calmShare?: number;
   /** Share whose speed limit isn't recorded, so calmShare rests on a guess from the road type. */
   unknownLimitShare?: number;
+  /** Longest unbroken stretch on a main highway, in metres. */
+  highwayM?: number;
   /** BRouter profile cost per meter: lower = more scenic / less traffic / fewer lights. ~1.0 is ideal. */
   avgCost: number;
 };
@@ -29,6 +31,8 @@ export type PlannedRoute = {
   /** Stops to give Google Maps so it stays on this route, and how much of it we expect it to follow (0..1). */
   pins?: LatLng[];
   pinShare?: number;
+  /** Longest stretch of main highway we expect Google to use, in metres. */
+  pinHighwayM?: number;
 };
 
 export type SavedRoute = PlannedRoute & {

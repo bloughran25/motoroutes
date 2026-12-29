@@ -1,6 +1,6 @@
 import { LatLng, PlannedRoute, Waypoint } from '../types';
 import { cellKey, cellSet, destination, haversine, jaccard, resample } from './geo';
-import { addPins, isLocal, localTurnPoint } from './local';
+import { addPins, isLocal, localTurnPoint, MAX_HIGHWAY_M } from './local';
 import { adaptiveTimeout, isServerBusy, planRoute } from './brouter';
 import { mapsParts } from './parts';
 
@@ -17,6 +17,7 @@ const perimeterPerR = (spread: number) => 2 + 2 * Math.sin((spread * Math.PI) / 
 const ASSUMED_MPH = 30; // back-road average, only for the first radius guess
 // The public server answers in 1-2 s when quiet but 10-20 s when busy (see adaptiveTimeout).
 // After this long, stop refining and show the best loops found so far.
+const EXTRA_SEARCH_MS = 6000;
 const SEARCH_BUDGET_MS = 60000;
 
 const SERVER_BUSY = 'The free route service is very busy right now. Please try again in a few minutes.';
@@ -107,8 +108,8 @@ async function buildCandidates(
 
   // Rescale radius for candidates that missed the target length.
   onProgress?.('Tuning loop lengths…');
-  const tuned = await pool(
-    first.map((c) => async () => {
+  const tune = (from: typeof first) => pool(
+    from.map((c) => async () => {
       if (!c) return null;
       const err = lengthError(c.route, target);
       if (lengthIsFine(c.route, target) || outOfTime()) return c;
@@ -122,6 +123,10 @@ async function buildCandidates(
     }),
     4,
   );
+
+  let tuned = await tune(first);
+  // On the device another round costs nothing and lands more loops at the right length.
+  if (await isLocal(start)) tuned = await tune(tuned);
 
   const ranked = tuned
     .filter((c): c is NonNullable<typeof c> => !!c)
@@ -146,10 +151,13 @@ async function buildCandidates(
 /** Best-first, skipping loops that mostly use the same roads as one already picked. */
 function pickDistinct(cands: LoopCandidate[], count: number): LoopCandidate[] {
   const picked: { c: LoopCandidate; cells: Set<string> }[] = [];
-  for (const c of [...cands].sort((a, b) => b.score - a.score)) {
-    if (picked.length === count) break;
-    const cells = cellSet(c.coords);
-    if (picked.every((p) => jaccard(p.cells, cells) < 0.35)) picked.push({ c, cells });
+  const pool = [...cands].sort((a, b) => b.score - a.score).map((c) => ({ c, cells: cellSet(c.coords) }));
+  // Quite different ones first; if that isn't enough, allow more shared road (say, one way out of town).
+  for (const most of [0.35, 0.55]) {
+    for (const x of pool) {
+      if (picked.length === count) break;
+      if (!picked.includes(x) && picked.every((p) => jaccard(p.cells, x.cells) < most)) picked.push(x);
+    }
   }
   return picked.map((p) => p.c);
 }
@@ -173,7 +181,8 @@ export async function suggestLoops(
   const local = await isLocal(start);
   const deadline = Date.now() + SEARCH_BUDGET_MS;
   let busy = false;
-  const onError = (e: unknown) => { busy ||= isServerBusy(e); };
+  let lastError: unknown;
+  const onError = (e: unknown) => { busy ||= !local && isServerBusy(e); lastError = e; };
   let all: LoopCandidate[] = [];
   const explore = async (t: LoopTarget, shapes: Shape[]) => {
     all = all.concat(fresh(await buildCandidates(start, t, shapes, deadline, onProgress, onError)));
@@ -182,24 +191,36 @@ export async function suggestLoops(
     Array.from({ length: n }, (_, i) => ({ b: offset + (i * 360) / n, spread }));
   // Take a few extra, work out how well Google Maps can follow each, then keep the best.
   const choose = (cands: LoopCandidate[]) =>
-    pickDistinct(cands, local ? count + 4 : count)
+    pickDistinct(cands, local ? count + 6 : count)
       .map((c) => { const p = addPins(c); return { ...c, ...p, score: score(p, target) }; })
+      // Google would take a highway here whatever stops we add.
+      .filter((c) => (c.pinHighwayM ?? 0) <= MAX_HIGHWAY_M)
       .sort((a, b) => b.score - a.score)
       .slice(0, count);
-  const good = () => all.filter((c) => loopProblem(c, target) === null);
+  // Main highways are out, full stop: these are never offered, not even as a fallback.
+  const allowed = () => all.filter((c) => (c.stats!.highwayM ?? 0) <= MAX_HIGHWAY_M);
+  const good = () => allowed().filter((c) => loopProblem(c, target) === null);
   const enough = () => pickDistinct(good(), count).length >= count;
 
   onProgress?.(local ? 'Finding loops…' : 'Finding loops (can take a minute or two)…');
   // On the device extra searching is free; on the shared server, only look further if we must.
   await explore(target, around(local ? 16 : 8, 60));
   if (!enough() && Date.now() < deadline) await explore(target, around(local ? 16 : 8, 40, local ? 11.25 : 22.5));
-  if (local && !enough()) await explore(target, around(16, 80));
+  if (local) {
+    // Wider, narrower and in-between shapes until there are enough good ones (or it's taking too long).
+    const giveUp = Date.now() + EXTRA_SEARCH_MS;
+    for (const [spread, offset] of [[80, 0], [50, 5.6], [30, 5.6], [70, 16.9], [45, 0], [60, 11.25], [35, 16.9], [90, 11.25]]) {
+      if (enough() || Date.now() > giveUp) break;
+      await explore(target, around(16, spread, offset));
+    }
+  }
+  if (!all.length && !hidSaved && !busy && lastError) throw lastError;
   if (good().length) return { loops: choose(good()), hidSaved };
   // Don't blame the roads (or offer a leftover out-and-back) when the server dropped most options.
   if (busy) throw new Error(SERVER_BUSY);
 
   // Nothing fits. Best alternative first: right length but busier roads...
-  const problem = (p: string) => all.filter((c) => loopProblem(c, target) === p);
+  const problem = (p: string) => allowed().filter((c) => loopProblem(c, target) === p);
   if (problem('busy').length) {
     return { loops: choose(problem('busy')).sort((a, b) => b.stats!.calmShare! - a.stats!.calmShare!), hidSaved };
   }
@@ -211,7 +232,7 @@ export async function suggestLoops(
   }
   const lengthGap = (c: LoopCandidate) => Math.abs(Math.log(lengthError(c, target)));
   const wrongLength = problem('length').sort((a, b) => lengthGap(a) - lengthGap(b)).slice(0, 1);
-  return { loops: choose(wrongLength.length ? wrongLength : pickDistinct(all, 1)), hidSaved };
+  return { loops: choose(wrongLength.length ? wrongLength : pickDistinct(allowed(), 1)), hidSaved };
 }
 
 /**

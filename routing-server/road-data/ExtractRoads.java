@@ -23,7 +23,7 @@ public class ExtractRoads {
     return e > s ? Integer.parseInt(tags.substring(s, e)) : 0;
   }
 
-  /** Bits 0-1: 0 other, 1 back road, 2 busy road, 3 highway we never ride. +8 limit over 40 mph, +16 multi-lane, +32 limit not recorded. */
+  /** Bits 0-1: 0 other, 1 back road, 2 busy road, 3 highway we never ride. +8 limit over 40 mph, +16 multi-lane, +32 limit not recorded, +64 main highway. */
   static int kind(String tags) {
     double lanes = num(tags, " lanes");
     boolean arterial = tags.matches(".* highway=(primary|secondary).*");
@@ -34,7 +34,9 @@ public class ExtractRoads {
     boolean fast = limit > 40 * KMH || (limit == 0 && tags.matches(".* highway=(primary|trunk|motorway).*"));
     int k = isHighway(tags) ? 3 : tags.contains(" highway=primary") || lanes >= 3 || multi && lanes > 0 ? 2
       : tags.matches(".* highway=(tertiary|unclassified|secondary).*") ? 1 : 0;
-    return k | (fast ? 8 : 0) | (multi ? 16 : 0) | (limit == 0 ? 32 : 0);
+    // Rt 10, Rt 46, Rt 206 and the like, plus any fast multi-lane road.
+    boolean major = isHighway(tags) || tags.contains(" highway=primary") || (multi && limit > 40 * KMH);
+    return k | (major ? 64 : 0) | (fast ? 8 : 0) | (multi ? 16 : 0) | (limit == 0 ? 32 : 0);
   }
 
   static final double KMH = 1.609;

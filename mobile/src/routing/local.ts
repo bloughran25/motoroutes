@@ -8,14 +8,20 @@ import { curviness, haversine, overlap } from './geo';
 // Outside the covered area planLocal returns null and brouter.ts uses the server instead.
 
 const TILE = 0.25; // degrees
+const NO_DATA = "Couldn't load the road map. Check your internet connection and try again.";
+const TILE_VERSION = 3; // must match pack.py; also stops browsers mixing old road data with a new app
 const TURN_COST = 30; // metres-equivalent for a 90° turn, same as the profile
 const MIN_COST = 0.7; // cheapest possible road, keeps the A* estimate honest
 const REUSE_PENALTY = 6; // round trips: how much worse a road gets once it's been ridden
-const FAST = 8, MULTI = 16, UNKNOWN_LIMIT = 32; // edge flags, see road-data/pack.py
+const FAST = 8, MULTI = 16, UNKNOWN_LIMIT = 32, MAIN = 64; // edge flags, see road-data/pack.py
 const HIGHWAY = 3; // kind we never ride, only used to predict Google Maps
 // The ride should be at least 90% on roads of 40 mph or less with one lane each way.
 const FAST_PENALTY = 2.5, MULTI_PENALTY = 3;
 const AVOID_HIGHWAY = 3; // we ask Google to avoid highways; it mostly, not always, does
+const MAIN_PENALTY = 12; // main highways (Rt 10, Rt 46...): only to get across or a few steps along
+/** Longest stretch allowed on a main highway: 0.1 mile. Freeways are never allowed. */
+export const MAX_HIGHWAY_M = 161;
+const STOP_CLEARANCE_M = 90; // keep Google Maps stops this far from highways, or it may put them on one
 const MAX_MPS = 32; // faster than any road, keeps the fastest-route estimate honest
 const BLOCKED = 1e6; // node cost of a locked gate etc.
 const MIN_NETWORK = 200; // junctions
@@ -34,6 +40,8 @@ class Graph {
   turns = new Map<number, [number, number][]>(); // junction → forbidden [from neighbour, to neighbour]
   private ids = new Map<number, number>();
   private halves = new Map<number, [number, number]>(); // split edge → its two parts
+  private mainEdges: number[] = [];
+  private group = new Int32Array(0); // which connected network each node belongs to
   private main: Uint8Array | null = null;
   private loopy: Uint8Array | null = null;
 
@@ -54,7 +62,8 @@ class Graph {
     const h = this.target.length;
     this.len.push(len); this.sec.push(sec); this.kind.push(flags & 3); this.flags.push(flags); this.geom.push(g);
     this.legal.push(cf > 0, cr > 0);
-    const k = (flags & 3) === HIGHWAY ? 0 : (flags & FAST ? FAST_PENALTY : 1) * (flags & MULTI ? MULTI_PENALTY : 1);
+    if (flags & MAIN) this.mainEdges.push(h >> 1);
+    const k = (flags & 3) === HIGHWAY || (flags & MAIN && len > MAX_HIGHWAY_M) ? 0 : (flags & FAST ? FAST_PENALTY : 1) * (flags & MULTI ? MULTI_PENALTY : 1) * (flags & MAIN ? MAIN_PENALTY : 1);
     cf *= k; cr *= k;
     const n = g.length;
     this.half(a, b, cf, n ? g[0] : this.x[b], n ? g[1] : this.y[b]);
@@ -107,6 +116,7 @@ class Graph {
       }
       sizes.set(s, size);
     }
+    this.group = group;
     this.main = Uint8Array.from(group, (g) => (sizes.get(g)! >= MIN_NETWORK ? 1 : 0));
     return this.main;
   }
@@ -130,11 +140,11 @@ class Graph {
   }
 
   /** A good place for a loop to turn: a junction on through back roads, as close to p as possible. */
-  turnPoint(p: LatLng, maxM: number): number {
-    const ok = this.throughRoads(), px = (p.lng + 180) * 1e6, py = (p.lat + 90) * 1e6;
+  turnPoint(p: LatLng, maxM: number, start: LatLng): number {
+    const from = this.snap(start), ok = this.throughRoads(), home = this.group[from], px = (p.lng + 180) * 1e6, py = (p.lat + 90) * 1e6;
     let best = maxM, bi = -1;
     for (let v = 0; v < this.x.length; v++) {
-      if (!ok[v]) continue;
+      if (!ok[v] || this.group[v] !== home) continue;
       const d = this.dist(this.x[v], this.y[v], px, py);
       if (d >= best) continue;
       let back = 0;
@@ -142,6 +152,34 @@ class Graph {
       if (back >= 2) { best = d; bi = v; }
     }
     return bi;
+  }
+
+  /** Metres from node v to the nearest highway (only cares about distances under `limit`). */
+  highwayDistance(v: number, limit: number): number {
+    const px = this.x[v], py = this.y[v], k = this.shrink(py);
+    let best = limit / 0.111195;
+    for (const e of this.mainEdges) {
+      const a = this.target[2 * e + 1], reach = best + this.len[e] / 0.111195;
+      if (Math.abs(this.y[a] - py) > reach || Math.abs(this.x[a] - px) * k > reach) continue;
+      const g = this.points(2 * e);
+      for (let i = 0; i + 3 < g.length; i += 2) {
+        const dx = (g[i + 2] - g[i]) * k, dy = g[i + 3] - g[i + 1], l2 = dx * dx + dy * dy;
+        const t = l2 ? Math.max(0, Math.min(1, ((px - g[i]) * k * dx + (py - g[i + 1]) * dy) / l2)) : 0;
+        best = Math.min(best, Math.hypot((px - g[i]) * k - t * dx, py - g[i + 1] - t * dy));
+      }
+    }
+    return best * 0.111195;
+  }
+
+  /** Longest unbroken stretch on main highways, in metres. Any freeway counts as endless. */
+  highwayRun(route: number[]): number {
+    let run = 0, longest = 0;
+    for (const h of route) {
+      if (this.kind[h >> 1] === HIGHWAY) return Infinity;
+      run = this.flags[h >> 1] & MAIN ? run + this.len[h >> 1] : 0;
+      longest = Math.max(longest, run);
+    }
+    return longest;
   }
 
   /** Node at the closest spot on any road, splitting that road there if needed. */
@@ -201,7 +239,7 @@ class Graph {
    * our prediction of what Google Maps would do.
    * (A* over half-edges, so turn restrictions and turn costs work.)
    */
-  path(from: number, to: number, used: Set<number>, fastest = false): number[] | null {
+  path(from: number, to: number, used: Set<number>, fastest = false, highwayFactor = 1, maxCost = Infinity): number[] | null {
     if (from === to) return [];
     const N = this.target.length, g = new Float64Array(N).fill(Infinity), prev = new Int32Array(N).fill(-1), done = new Uint8Array(N);
     const tx = this.x[to], ty = this.y[to];
@@ -227,8 +265,8 @@ class Graph {
     };
     const relax = (h: number, base: number, via: number) => {
       if (done[h] || (fastest ? !this.legal[h] : !this.cost[h])) return;
-      const d = base + (fastest ? this.sec[h >> 1] * (this.kind[h >> 1] === HIGHWAY ? AVOID_HIGHWAY : 1) : this.len[h >> 1] * this.cost[h] * (used.has(h >> 1) ? REUSE_PENALTY : 1));
-      if (d >= g[h]) return;
+      const d = base + (fastest ? this.sec[h >> 1] * (this.kind[h >> 1] === HIGHWAY ? highwayFactor : 1) : this.len[h >> 1] * this.cost[h] * (used.has(h >> 1) ? REUSE_PENALTY : 1));
+      if (d >= g[h] || d > maxCost) return;
       g[h] = d; prev[h] = via;
       const t = this.target[h];
       push(h, d + (fastest ? 1 / MAX_MPS : MIN_COST) * this.dist(this.x[t], this.y[t], tx, ty));
@@ -262,7 +300,7 @@ let graph: Graph | null = null;
 let available: Promise<Set<string> | null> | null = null;
 const loaded = new Map<string, Promise<void>>();
 
-const roadsUrl = (file: string) => new URL(`roads/${file}`, (globalThis as any).document?.baseURI ?? 'http://localhost/').toString();
+const roadsUrl = (file: string) => new URL(`roads/${file}?v=${TILE_VERSION}`, (globalThis as any).document?.baseURI ?? 'http://localhost/').toString();
 const tileOf = (p: LatLng) => [Math.floor((p.lng + 180) / TILE), Math.floor((p.lat + 90) / TILE)];
 
 function tileList(): Promise<Set<string> | null> {
@@ -275,7 +313,7 @@ function tileList(): Promise<Set<string> | null> {
       graph = new Graph(Math.min(...xy.map((t) => t[0])) * TILE * 1e6, Math.min(...xy.map((t) => t[1])) * TILE * 1e6);
       return new Set(names);
     })
-    .catch(() => { available = null; return null; });
+    .catch(() => { available = null; throw new Error(NO_DATA); });
   return available;
 }
 
@@ -283,7 +321,7 @@ function addTile(gr: Graph, name: string, d: Uint8Array) {
   let i = 0;
   const v = () => { let r = 0, m = 1, b; do { b = d[i++]; r += (b & 127) * m; m *= 128; } while (b & 128); return r; };
   const z = () => { const n = v(); return n % 2 ? -(n + 1) / 2 : n / 2; };
-  if (v() !== 2) throw new Error('Road data is newer than this app. Please reload the page.');
+  if (v() !== TILE_VERSION) throw new Error('Road data is newer than this app. Please reload the page.');
   let [x, y] = name.split('_').map((n) => Number(n) * TILE * 1e6);
   const ids: number[] = [];
   for (let n = v(); n > 0; n--) { x += z(); y += z(); ids.push(gr.node(x, y, v() * 10)); }
@@ -320,7 +358,7 @@ async function graphAround(points: LatLng[]): Promise<Graph | null> {
       loaded.set(name, fetch(roadsUrl(`${name}.bin`))
         .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`HTTP ${r.status}`))))
         .then((buf) => addTile(gr, name, new Uint8Array(buf)))
-        .catch((e) => { loaded.delete(name); throw e; }));
+        .catch(() => { loaded.delete(name); throw new Error(NO_DATA); }));
     }
     jobs.push(loaded.get(name)!);
   }
@@ -331,23 +369,26 @@ async function graphAround(points: LatLng[]): Promise<Graph | null> {
 /** Moves a loop's turn point onto a nearby through road. Returns p unchanged if there's nothing better. */
 export async function localTurnPoint(start: LatLng, p: LatLng): Promise<LatLng> {
   const gr = await graphAround([start, p]).catch(() => null);
-  const v = gr ? gr.turnPoint(p, haversine(start, p) * 0.5) : -1;
+  const v = gr ? gr.turnPoint(p, haversine(start, p) * 0.5, start) : -1;
   return v >= 0 ? gr!.at(v) : p;
 }
 
 /** True if routes from here are worked out on the device, so extra searching costs nobody anything. */
 export const isLocal = async (p: LatLng) => !!(await tileList())?.has(tileOf(p).join('_'));
 
-/** Route on the device. Null if outside the covered area (or the road data can't be loaded). */
+/** Route on the device. Null if outside the covered area. */
 export async function planLocal(waypoints: Waypoint[], roundTrip: boolean): Promise<PlannedRoute | null> {
   const stops = roundTrip ? [...waypoints, waypoints[0]] : waypoints;
-  const gr = await graphAround(stops).catch(() => null);
+  // If the road data won't load, say so. Don't fall back to the server: it doesn't know our no-highway rule.
+  const gr = await graphAround(stops);
   if (!gr) return null;
   await new Promise((r) => setTimeout(r, 0)); // let the screen update between routes
   const nodes = stops.map((p) => gr.snap(p)), used = new Set<number>(), route: number[] = [];
   for (let i = 1; i < nodes.length; i++) {
-    const leg = gr.path(nodes[i - 1], nodes[i], used);
-    if (!leg) throw new Error("Couldn't find a way there by road.");
+    // For loops, give up early on a leg that would be a poor ride anyway; there are plenty of others.
+    const cap = roundTrip ? 5 * haversine(gr.at(nodes[i - 1]), gr.at(nodes[i])) + 10000 : Infinity;
+    const leg = gr.path(nodes[i - 1], nodes[i], used, false, 1, cap);
+    if (!leg) throw new Error("Couldn't find a way there without a main highway.");
     route.push(...leg);
     if (roundTrip) leg.forEach((h) => used.add(h >> 1));
   }
@@ -366,7 +407,7 @@ export async function planLocal(waypoints: Waypoint[], roundTrip: boolean): Prom
   const plan: PlannedRoute = {
     waypoints, roundTrip, coords, distanceM, timeS,
     stats: {
-      backRoadShare: back / total, bigRoadShare: big / total, calmShare: calm / total, unknownLimitShare: unknown / total, avgCost: cost / total,
+      backRoadShare: back / total, bigRoadShare: big / total, calmShare: calm / total, unknownLimitShare: unknown / total, highwayM: gr.highwayRun(route), avgCost: cost / total,
       curvinessDegPerMi: curviness(coords), overlap: overlap(coords),
     },
   };
@@ -389,7 +430,7 @@ export function addPins(plan: PlannedRoute, maxPins = 26): PlannedRoute {
   const route: number[] = [];
   for (const h of r.route.flatMap((q) => gr.current(q))) {
     const e = h >> 1;
-    if (!gr.cost[h] || gr.len[e] < 500) { route.push(h); continue; }
+    if (!gr.cost[h] || gr.len[e] < 260) { route.push(h); continue; }
     const p = gr.points(2 * e), half = gr.len[e] / 2;
     let s = 0, i = 0;
     while (i + 5 < p.length && s + gr.dist(p[i], p[i + 1], p[i + 2], p[i + 3]) < half) { s += gr.dist(p[i], p[i + 1], p[i + 2], p[i + 3]); i += 2; }
@@ -398,34 +439,60 @@ export function addPins(plan: PlannedRoute, maxPins = 26): PlannedRoute {
     route.push(...gr.current(h));
   }
   const K = route.length, node = (i: number) => (i ? gr.target[route[i - 1]] : r.from), len = (i: number) => gr.len[route[i] >> 1];
-  const follow = (i: number, j: number) => new Set((gr.path(node(i), node(j), new Set(), true) ?? []));
-  const covered = (legs: { i: number; j: number; by: Set<number> }[]) => {
-    const ok = new Uint8Array(K);
-    for (const l of legs) for (let k = l.i; k < l.j; k++) if (l.by.has(route[k])) ok[k] = 1;
-    return ok;
+  // We ask Google to avoid highways, but it doesn't always. Plan for both.
+  const follow = (i: number, j: number) => [AVOID_HIGHWAY, 0.9].map((f) => gr.path(node(i), node(j), new Set(), true, f) ?? []);
+  const leg = (i: number, j: number) => {
+    const guesses = follow(i, j), sets = guesses.map((g) => new Set(g));
+    return { i, j, has: (h: number) => sets.every((q) => q.has(h)), highwayM: Math.max(...guesses.map((g) => gr.highwayRun(g))) };
   };
-  const leg = (i: number, j: number) => ({ i, j, by: follow(i, j) });
+  const clearance = new Map<number, number>();
+  const clear = (v: number) => {
+    let d = clearance.get(v);
+    if (d === undefined) clearance.set(v, (d = gr.highwayDistance(v, STOP_CLEARANCE_M)));
+    return d;
+  };
+  const midBlock = (v: number) => {
+    const next = new Set<number>();
+    for (let h = gr.head[v]; h >= 0; h = gr.next[h]) if (gr.legal[h] || gr.legal[h ^ 1]) next.add(gr.target[h]);
+    return next.size <= 2;
+  };
   let legs = [leg(0, K)];
+  const stuck = new Set<number>(); // gaps with nowhere to put a stop
   for (;;) {
-    const ok = covered(legs), stops = new Set(legs.map((l) => l.i));
-    // The longest stretch Google would skip.
+    const ok = new Uint8Array(K), stops = new Set(legs.map((l) => l.i));
+    for (const l of legs) for (let k = l.i; k < l.j; k++) if (l.has(route[k])) ok[k] = 1;
+    const risky = legs.filter((l) => l.highwayM > MAX_HIGHWAY_M);
+    // The longest stretch Google would skip, dealing with detours onto highways first.
     let gap = 0, ga = -1, gb = -1;
-    for (let k = 0, a = 0, s = 0; k <= K; k++) {
-      const skipped = k < K && !ok[k];
-      if (s && (!skipped || stops.has(k))) {
-        if (s > gap && k - a > 1) { gap = s; ga = a; gb = k; }
-        s = 0;
+    const scan = (from: number, to: number) => {
+      for (let k = from, a = from, s = 0; k <= to; k++) {
+        const skipped = k < to && !ok[k];
+        if (s && (!skipped || stops.has(k))) {
+          if (s > gap && k - a > 1 && !stuck.has(a)) { gap = s; ga = a; gb = k; }
+          s = 0;
+        }
+        if (skipped) { if (!s) a = k; s += len(k); }
       }
-      if (skipped) { if (!s) a = k; s += len(k); }
-    }
-    if (gap < 250 || legs.length > maxPins) {
+    };
+    for (const l of risky) scan(l.i, l.j);
+    const urgent = gap > 0;
+    if (!urgent) scan(0, K);
+    if ((!urgent && gap < 250) || !gap || legs.length > maxPins) {
       let sum = 0, good = 0;
       for (let k = 0; k < K; k++) { sum += len(k); if (ok[k]) good += len(k); }
-      return { ...plan, pins: legs.slice(1).map((l) => gr.at(node(l.i))), pinShare: good / Math.max(1, sum) };
+      return {
+        ...plan, pins: legs.slice(1).map((l) => gr.at(node(l.i))), pinShare: good / Math.max(1, sum),
+        pinHighwayM: Math.max(...legs.map((l) => l.highwayM)),
+      };
     }
-    let m = ga, s = 0;
-    while (m < gb - 1 && s < gap / 2) s += len(m++);
-    m = Math.max(ga + 1, m);
-    legs = legs.flatMap((l) => (l.i < m && m < l.j ? [leg(l.i, m), leg(m, l.j)] : [l]));
+    // Nearest to the middle of the gap, away from highways, and mid-block so it's clear which road we mean.
+    let best = -1, bestCost = Infinity;
+    for (let m = ga + 1, s = len(ga); m < gb; s += len(m), m++) {
+      if (clear(node(m)) < STOP_CLEARANCE_M) continue;
+      const c = Math.abs(s - gap / 2) + (midBlock(node(m)) ? 0 : gap / 4);
+      if (c < bestCost) { bestCost = c; best = m; }
+    }
+    if (best < 0) { stuck.add(ga); continue; }
+    legs = legs.flatMap((l) => (l.i < best && best < l.j ? [leg(l.i, best), leg(best, l.j)] : [l]));
   }
 }

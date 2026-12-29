@@ -7,7 +7,7 @@ Each tile covers 0.25 x 0.25 degrees and is a stream of varints (z = zigzag-sign
   nodeCount, then per node: dx, z(dy), cost/10        coordinates in 1e-6 deg from the tile corner
   edgeCount, then per edge: da, z(b-a), flags, length m, seconds, forwardCost*10, [reverseCost*10], points, [z(dx), z(dy)]...
       flags: bits 0-1 kind (0 other, 1 back road, 2 busy road, 3 highway we never ride), +4 reverse cost differs,
-             +8 limit over 40 mph, +16 multi-lane, +32 limit not recorded; cost 0 = not allowed
+             +8 limit over 40 mph, +16 multi-lane, +32 limit not recorded, +64 main highway; cost 0 = not allowed
       points are in 1e-5 deg, each relative to the previous one, starting from node a
   turnCount, then per forbidden turn: at, from, to    node indexes (the neighbouring junctions)
 An edge lives in the tile of its first node. index.json lists the tiles that exist.
@@ -143,7 +143,7 @@ for (tx, ty), (es, ts) in sorted(tiles.items()):
     if not es: continue
     used = {v for c in es for v in c[:2]} | {v for t in ts for v in t}
     order = sorted(used, key=lambda v: (xs[v], ys[v])); idx = {v: i for i, v in enumerate(order)}
-    b = bytearray(); varint(b, 2); varint(b, len(order))
+    b = bytearray(); varint(b, 3); varint(b, len(order))
     px, py = tx * SIZE, ty * SIZE
     for n, v in enumerate(order):
         varint(b, z(xs[v] - px)); varint(b, z(ys[v] - py)); px, py = xs[v], ys[v]
