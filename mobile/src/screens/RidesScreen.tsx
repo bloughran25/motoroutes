@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { downloadGpx, fmtMiles, fmtTime } from '../export';
-import { addRide, deleteRoute, getRides, getRoutes, uid } from '../storage';
+import { addRide, deleteRoute, getRides, getRoutes, uid, updateRide } from '../storage';
 import BackupBox from '../components/BackupBox';
 import RouteStatsLine from '../components/RouteStatsLine';
 import { RideLog, SavedRoute } from '../types';
@@ -9,22 +9,24 @@ import { Button, colors, s } from '../ui';
 
 const stars = (n: number) => '★'.repeat(Math.round(n)) + '☆'.repeat(5 - Math.round(n));
 
-function LogRideForm({ route, onDone }: { route: SavedRoute; onDone: () => void }) {
-  const [date, setDate] = useState(new Date().toLocaleDateString('en-CA')); // local YYYY-MM-DD
-  const [duration, setDuration] = useState(String(Math.round(route.timeS / 60)));
-  const [rating, setRating] = useState(4);
-  const [notes, setNotes] = useState('');
+/** Logs a new ride, or edits `log` if given. */
+function LogRideForm({ route, log, onDone }: { route: SavedRoute; log?: RideLog; onDone: () => void }) {
+  const [date, setDate] = useState(log?.date ?? new Date().toLocaleDateString('en-CA')); // local YYYY-MM-DD
+  const [duration, setDuration] = useState(String(log?.durationMin ?? Math.round(route.timeS / 60)));
+  const [rating, setRating] = useState(log?.rating ?? 4);
+  const [notes, setNotes] = useState(log?.notes ?? '');
 
   const submit = async () => {
-    await addRide({ id: uid(), routeId: route.id, date, durationMin: Number(duration) || 0, rating, notes });
+    const entry = { id: log?.id ?? uid(), routeId: route.id, date, durationMin: Number(duration) || 0, rating, notes };
+    await (log ? updateRide(entry) : addRide(entry));
     onDone();
   };
 
   return (
     <View style={{ gap: 8, borderTopWidth: 1, borderColor: colors.border, paddingTop: 10 }}>
       <View style={s.row}>
-        <TextInput style={[s.input, { flex: 1 }]} value={date} onChangeText={setDate} placeholder="YYYY-MM-DD" />
-        <TextInput style={[s.input, { width: 110 }]} value={duration} onChangeText={setDuration} keyboardType="numeric" placeholder="minutes" />
+        <TextInput style={[s.input, { flex: 1, minWidth: 0 }]} value={date} onChangeText={setDate} placeholder="YYYY-MM-DD" />
+        <TextInput style={[s.input, { width: 80 }]} value={duration} onChangeText={setDuration} keyboardType="numeric" placeholder="minutes" />
         <Text style={s.muted}>min</Text>
       </View>
       <View style={s.row}>
@@ -42,7 +44,7 @@ function LogRideForm({ route, onDone }: { route: SavedRoute; onDone: () => void 
         onChangeText={setNotes}
         placeholder="Notes: traffic, road surface, gravel, good lunch stop, construction…"
       />
-      <Button title="Save ride log" onPress={submit} />
+      <Button title={log ? 'Save changes' : 'Save ride log'} onPress={submit} />
     </View>
   );
 }
@@ -50,7 +52,7 @@ function LogRideForm({ route, onDone }: { route: SavedRoute; onDone: () => void 
 export default function RidesScreen({ onOpen }: { onOpen: (r: SavedRoute) => void }) {
   const [routes, setRoutes] = useState<SavedRoute[]>([]);
   const [rides, setRides] = useState<RideLog[]>([]);
-  const [logging, setLogging] = useState<string | null>(null);
+  const [logging, setLogging] = useState<string | null>(null); // the route being logged, or the log being edited
   const [sort, setSort] = useState<'recent' | 'rating' | 'short'>('recent');
 
   const refresh = useCallback(async () => {
@@ -104,12 +106,22 @@ export default function RidesScreen({ onOpen }: { onOpen: (r: SavedRoute) => voi
               <Button title="Delete" kind="danger" onPress={async () => { await deleteRoute(r.id); refresh(); }} />
             </View>
             {logging === r.id && <LogRideForm route={r} onDone={() => { setLogging(null); refresh(); }} />}
-            {logs.map((l) => (
+            {logs.map((l) => logging === l.id ? (
+              <View key={l.id} style={{ gap: 8 }}>
+                <LogRideForm route={r} log={l} onDone={() => { setLogging(null); refresh(); }} />
+                <Button title="Cancel" kind="secondary" onPress={() => setLogging(null)} />
+              </View>
+            ) : (
               <View key={l.id} style={{ borderTopWidth: 1, borderColor: colors.border, paddingTop: 6 }}>
-                <Text>
-                  <Text style={{ fontWeight: '600' }}>{l.date}</Text> · {l.durationMin} min ·{' '}
-                  <Text style={{ color: '#f59f00' }}>{stars(l.rating)}</Text>
-                </Text>
+                <View style={[s.row, { justifyContent: 'space-between' }]}>
+                  <Text style={{ flex: 1 }}>
+                    <Text style={{ fontWeight: '600' }}>{l.date}</Text> · {l.durationMin} min ·{' '}
+                    <Text style={{ color: '#f59f00' }}>{stars(l.rating)}</Text>
+                  </Text>
+                  <Pressable accessibilityRole="button" accessibilityLabel={`Edit ride log from ${l.date}`} onPress={() => setLogging(l.id)} style={{ paddingVertical: 10, paddingHorizontal: 12 }}>
+                    <Text style={{ color: colors.accent, fontWeight: '600' }}>Edit</Text>
+                  </Pressable>
+                </View>
                 {!!l.notes && <Text style={s.muted}>{l.notes}</Text>}
               </View>
             ))}

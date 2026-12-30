@@ -28,6 +28,9 @@ export async function deleteRoute(id: string) {
 export async function addRide(r: RideLog) {
   await save(RIDES, [r, ...(await getRides())]);
 }
+export async function updateRide(r: RideLog) {
+  await save(RIDES, (await getRides()).map((x) => (x.id === r.id ? r : x)));
+}
 
 export const getPlaces = () => load<SavedPlace>(PLACES);
 export async function addPlace(p: SavedPlace) {

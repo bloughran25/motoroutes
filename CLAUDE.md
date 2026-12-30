@@ -55,7 +55,7 @@ A ride planner for leisure motorcycle riders (originally built for a family in n
 - **Home screen icon:** `mobile/public/index.html`, `manifest.json` and `icons/`. It deliberately opens in the browser rather than as a standalone web app, because on iPhones that would have separate storage and hide her saved rides.
 - **Saved starts:** up to 2 named start points (`MAX_PLACES`), stored only on her device.
 - **Backup** (bottom of My Rides; `src/backup.ts`, `BackupBox.tsx`): saves routes, ride logs and starts to one file through the share sheet, and loads it back. Loading only adds, never removes or overwrites. Old files must keep loading, so if a saved shape changes, handle both.
-- **My Rides:** save routes, log rides (date, duration, 1–5 star rating, notes), and sort by most recent, best rated or shortest.
+- **My Rides:** save routes, log rides (date, duration, 1–5 star rating, notes; each log can be edited), and sort by most recent, best rated or shortest.
 
 ## Project layout
 
