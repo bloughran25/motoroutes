@@ -1,6 +1,6 @@
 # CLAUDE.md — Biker's Detour (formerly MotoRoutes)
 
-The app's name is **Biker's Detour** (her choice, "for now"). The repository, web address and saved-data keys keep the old name on purpose: changing them would break her link or hide her saved rides.
+The app's name is **Biker's Detour** (her choice, "for now"). Its subtitle is "Let's get lost together..." The repository, web address and saved-data keys keep the old name on purpose: changing them would break her link or hide her saved rides.
 
 ## Who you're working with
 
