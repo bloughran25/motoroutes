@@ -56,7 +56,7 @@ export function openInGoogleMaps(r: PlannedRoute, mode: 'ride' | 'preview', part
 export function toGpx(r: PlannedRoute, name: string): string {
   const pts = r.coords.map((p) => `<trkpt lat="${p.lat}" lon="${p.lng}"/>`).join('');
   const esc = name.replace(/[<>&"]/g, '');
-  return `<?xml version="1.0" encoding="UTF-8"?><gpx version="1.1" creator="MotoRoutes" xmlns="http://www.topografix.com/GPX/1/1"><trk><name>${esc}</name><trkseg>${pts}</trkseg></trk></gpx>`;
+  return `<?xml version="1.0" encoding="UTF-8"?><gpx version="1.1" creator="Biker's Detour" xmlns="http://www.topografix.com/GPX/1/1"><trk><name>${esc}</name><trkseg>${pts}</trkseg></trk></gpx>`;
 }
 
 export function downloadGpx(r: PlannedRoute, name: string) {

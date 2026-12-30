@@ -1,4 +1,6 @@
-# CLAUDE.md — MotoRoutes
+# CLAUDE.md — Biker's Detour (formerly MotoRoutes)
+
+The app's name is **Biker's Detour** (her choice, "for now"). The repository, web address and saved-data keys keep the old name on purpose: changing them would break her link or hide her saved rides.
 
 ## Who you're working with
 
@@ -23,7 +25,7 @@ She mostly works from the **Claude app on her iPhone**, which runs you in a clou
   2. Check it yourself, since she can't easily: run `cd mobile && npm ci && npx tsc --noEmit && npx expo export --platform web`. If you can, also start `npm run web` and take a phone-sized screenshot with Playwright (viewport ~390×844), and share it with her.
   3. Commit with a plain-English message.
   4. **Get it onto `main`:** push to `main` directly if you can. If your environment makes you work on a branch, open a pull request and merge it yourself if you're able to. Otherwise, give her the PR link and step-by-step instructions: "Open this link, scroll down, tap the green **Merge pull request** button, then **Confirm merge**."
-  5. Tell her: "In about 2 minutes, reopen MotoRoutes from your home screen (or pull down to refresh) and you'll see …". Be specific about what to look for.
+  5. Tell her: "In about 2 minutes, reopen Biker's Detour from your home screen (or pull down to refresh) and you'll see …". Be specific about what to look for.
 - **If the deploy fails**, she'll see a red ❌ on the Actions tab. Read the failing run's logs if you can (e.g. `gh run view --log-failed`), or ask her for a screenshot of the error. Then fix it and push again.
 - **First-time setup** (fork, enable Actions, set Pages source to "GitHub Actions", first run): it's in README.md under "One-time setup". If her app link 404s, that setup probably isn't finished. Walk her through it one step at a time, in Safari, using **Request Desktop Website** (aA menu) if GitHub's mobile layout hides Settings.
 - On the published site, routing always uses the public BRouter server (see "Routing"). Be gentle with it.

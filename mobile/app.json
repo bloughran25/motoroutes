@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "MotoRoutes",
+    "name": "Biker's Detour",
     "slug": "motoroutes",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -20,8 +20,8 @@
     },
     "web": {
       "favicon": "./assets/favicon.png",
-      "name": "MotoRoutes",
-      "shortName": "MotoRoutes",
+      "name": "Biker's Detour",
+      "shortName": "Biker's Detour",
       "themeColor": "#e8590c",
       "backgroundColor": "#ffffff",
       "display": "standalone"

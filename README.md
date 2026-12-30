@@ -1,4 +1,4 @@
-# 🏍 MotoRoutes
+# 🏍 Biker's Detour
 
 Plan relaxing motorcycle day rides. Tell it where you're starting and how long you want to ride, and it suggests loops on quiet, scenic, single-lane roads, staying away from highways and busy four-lane roads. You can save the rides you like and keep notes on how they went.
 

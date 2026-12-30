@@ -16,7 +16,7 @@ export default function App() {
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }}>
       <StatusBar style="dark" />
       <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 10, gap: 18, borderBottomWidth: 1, borderColor: colors.border, backgroundColor: '#fff' }}>
-        <Text style={{ fontSize: 18, fontWeight: '800', color: colors.accent }}>🏍 MotoRoutes</Text>
+        <Text style={{ fontSize: 18, fontWeight: '800', color: colors.accent }}>🏍 Biker's Detour</Text>
         {(['plan', 'rides'] as Tab[]).map((t) => (
           <Pressable key={t} onPress={() => setTab(t)}>
             <Text style={{ fontSize: 15, fontWeight: tab === t ? '700' : '400', color: tab === t ? colors.text : colors.muted }}>
