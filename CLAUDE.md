@@ -54,6 +54,7 @@ A ride planner for leisure motorcycle riders (originally built for a family in n
 - **Stop for casual food** (switch + hours): casual, non-chain places near the ride, reached within 15 minutes of the time she enters (`FoodAlong.tsx`, data in `mobile/public/food`, also from `places.py`). The data has no ratings or opening hours, so each has a Google link.
 - **Home screen icon:** `mobile/public/index.html`, `manifest.json` and `icons/`. It deliberately opens in the browser rather than as a standalone web app, because on iPhones that would have separate storage and hide her saved rides.
 - **Saved starts:** up to 2 named start points (`MAX_PLACES`), stored only on her device.
+- **Backup** (bottom of My Rides; `src/backup.ts`, `BackupBox.tsx`): saves routes, ride logs and starts to one file through the share sheet, and loads it back. Loading only adds, never removes or overwrites. Old files must keep loading, so if a saved shape changes, handle both.
 - **My Rides:** save routes, log rides (date, duration, 1–5 star rating, notes), and sort by most recent, best rated or shortest.
 
 ## Project layout

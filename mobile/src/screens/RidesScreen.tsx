@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { downloadGpx, fmtMiles, fmtTime } from '../export';
 import { addRide, deleteRoute, getRides, getRoutes, uid } from '../storage';
+import BackupBox from '../components/BackupBox';
 import RouteStatsLine from '../components/RouteStatsLine';
 import { RideLog, SavedRoute } from '../types';
 import { Button, colors, s } from '../ui';
@@ -115,6 +116,8 @@ export default function RidesScreen({ onOpen }: { onOpen: (r: SavedRoute) => voi
           </View>
         );
       })}
+
+      <BackupBox onRestored={refresh} />
     </ScrollView>
   );
 }

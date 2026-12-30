@@ -37,3 +37,10 @@ export async function addPlace(p: SavedPlace) {
 export async function deletePlace(id: string) {
   await save(PLACES, (await getPlaces()).filter((p) => p.id !== id));
 }
+
+/** Adds items from a backup file after what's already saved. */
+export async function mergeSaved(routes: SavedRoute[], rides: RideLog[], places: SavedPlace[]) {
+  if (routes.length) await save(ROUTES, [...(await getRoutes()), ...routes]);
+  if (rides.length) await save(RIDES, [...(await getRides()), ...rides]);
+  if (places.length) await save(PLACES, [...(await getPlaces()), ...places]);
+}
